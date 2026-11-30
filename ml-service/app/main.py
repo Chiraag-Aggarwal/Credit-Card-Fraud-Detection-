@@ -1,19 +1,27 @@
+"""Serve historical model predictions and a separate optional payment scorer."""
+
+from contextlib import asynccontextmanager
 import hmac
 import logging
 import os
 import threading
-from contextlib import asynccontextmanager
 from time import perf_counter
 from typing import Annotated, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
-from app.model_loader import FEATURE_COLUMNS, load_model_artifacts, load_alternative_model_artifacts, predict_probabilities
+from app.model_loader import (
+    FEATURE_COLUMNS,
+    ModelBundle,
+    load_alternative_model_artifacts,
+    load_model_artifacts,
+    predict_probabilities,
+)
 from app.payment_features import PaymentFeatures
 from app.payment_model import load_payment_model
 from app.schemas import (
@@ -27,12 +35,17 @@ from app.schemas import (
 
 logger = logging.getLogger("fraud_detection_api")
 MAX_BATCH_SIZE = 100
+HistoricalModelName = Literal["xgboost", "random_forest"]
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    """Load the default artifact once; optional models have independent readiness."""
     application.state.ready = False
-    if os.getenv("APP_ENV", "development").strip().lower() == "production" and not os.getenv("ML_API_KEY", "").strip():
+    if (
+        os.getenv("APP_ENV", "development").strip().lower() == "production"
+        and not os.getenv("ML_API_KEY", "").strip()
+    ):
         raise RuntimeError("ML_API_KEY must be non-empty in production.")
     model, threshold, metrics, model_version, threshold_settings = load_model_artifacts()
     application.state.model = model
@@ -42,6 +55,8 @@ async def lifespan(application: FastAPI):
     application.state.threshold_settings = threshold_settings
     application.state.alternative_models = {}
     application.state.alternative_model_lock = threading.Lock()
+    # Historical PCA features cannot describe provider payments. An untrained
+    # payment scorer must not borrow the historical model or its reported metrics.
     application.state.payment_model = load_payment_model()
     application.state.ready = True
     logger.info("Loaded fraud model version %s", model_version)
@@ -87,13 +102,26 @@ async def log_requests(request: Request, call_next):
 def verify_api_key(
     api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> None:
+    """Authenticate the backend service, independently of dashboard user tokens."""
     expected_key = os.getenv("ML_API_KEY") or None
-    if os.getenv("APP_ENV", "development").strip().lower() == "production" and not (expected_key or "").strip():
+    if (
+        os.getenv("APP_ENV", "development").strip().lower() == "production"
+        and not (expected_key or "").strip()
+    ):
         raise HTTPException(status_code=503, detail="ML service authentication is not configured.")
     if expected_key is not None and (
         api_key is None or not hmac.compare_digest(api_key, expected_key)
     ):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def historical_risk_label(probability: float, threshold: float) -> Literal["LOW", "MEDIUM", "HIGH"]:
+    """Keep single-row and batch labels aligned with the saved model threshold."""
+    if probability >= threshold:
+        return "HIGH"
+    if probability >= threshold / 2:
+        return "MEDIUM"
+    return "LOW"
 
 
 def make_prediction(
@@ -112,15 +140,9 @@ def make_prediction(
         logger.exception("Model prediction failed validation")
         raise HTTPException(status_code=503, detail="The model could not produce a valid prediction.") from None
     threshold = request.app.state.threshold
-    if probability >= threshold:
-        risk_label = "HIGH"
-    elif probability >= threshold / 2:
-        risk_label = "MEDIUM"
-    else:
-        risk_label = "LOW"
     return PredictionResponse(
         fraud_probability=probability,
-        risk_label=risk_label,
+        risk_label=historical_risk_label(probability, threshold),
         is_fraud=probability >= threshold,
         threshold=threshold,
         model_version=request.app.state.model_version,
@@ -204,6 +226,7 @@ def make_explanation(
 
 @app.get("/health")
 async def health(request: Request) -> dict[str, str | bool]:
+    """Report historical model availability without exposing private model details."""
     if not getattr(request.app.state, "ready", False):
         raise HTTPException(status_code=503, detail="The model is not ready.")
     return {
@@ -218,7 +241,10 @@ async def health(request: Request) -> dict[str, str | bool]:
     response_model=ModelInfoResponse,
     dependencies=[Depends(verify_api_key)],
 )
-async def model_info(request: Request, model: Literal["xgboost", "random_forest"] = Query(default="xgboost")) -> ModelInfoResponse:
+async def model_info(
+    request: Request,
+    model: HistoricalModelName = Query(default="xgboost"),
+) -> ModelInfoResponse:
     _, threshold, metrics, model_version, threshold_settings = await historical_model(request, model)
     return ModelInfoResponse(
         model_version=model_version,
@@ -274,36 +300,47 @@ async def predict_batch(
         Field(min_length=1, max_length=MAX_BATCH_SIZE),
     ],
     request: Request,
-    model: Literal["xgboost", "random_forest"] = Query(default="xgboost"),
+    model: HistoricalModelName = Query(default="xgboost"),
 ) -> list[PredictionResponse]:
     estimator, threshold, _, version, _ = await historical_model(request, model)
-    rows = pd.DataFrame([transaction.model_dump() for transaction in transactions], columns=FEATURE_COLUMNS)
+    rows = pd.DataFrame(
+        [transaction.model_dump() for transaction in transactions],
+        columns=FEATURE_COLUMNS,
+    )
     try:
         # One vectorized call avoids rebuilding a frame and invoking 128 trees
         # separately for every row. Keep CPU work off the async request loop.
         probabilities = await run_in_threadpool(predict_probabilities, estimator, rows)
     except Exception:
         raise HTTPException(status_code=503, detail="The model could not produce valid predictions.") from None
-    return [PredictionResponse(
-        fraud_probability=float(probability), threshold=threshold, model_version=version,
-        risk_label="HIGH" if probability >= threshold else "MEDIUM" if probability >= threshold / 2 else "LOW",
-        is_fraud=bool(probability >= threshold),
-    ) for probability in probabilities]
+    return [
+        PredictionResponse(
+            fraud_probability=float(probability),
+            threshold=threshold,
+            model_version=version,
+            risk_label=historical_risk_label(probability, threshold),
+            is_fraud=bool(probability >= threshold),
+        )
+        for probability in probabilities
+    ]
 
 
-async def historical_model(request: Request, name: str):
+async def historical_model(request: Request, name: str) -> ModelBundle:
+    """Select an artifact without changing the process-wide default model."""
     if not getattr(request.app.state, "ready", False):
         raise HTTPException(status_code=503, detail="The model is not ready.")
     state = request.app.state
     if name == "xgboost":
         return state.model, state.threshold, state.metrics, state.model_version, state.threshold_settings
 
-    def load_once():
+    def load_once() -> ModelBundle:
         # RF is optional and loaded lazily; default XGBoost startup stays small.
+        # The lock prevents simultaneous first requests from loading it twice.
         with state.alternative_model_lock:
             if name not in state.alternative_models:
                 state.alternative_models[name] = load_alternative_model_artifacts(name)
             return state.alternative_models[name]
+
     try:
         return await run_in_threadpool(load_once)
     except Exception:
@@ -311,7 +348,10 @@ async def historical_model(request: Request, name: str):
 
 
 @app.get("/payment-model-info", dependencies=[Depends(verify_api_key)])
-def payment_model_info(request: Request, merchant_id: str = Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")) -> dict:
+def payment_model_info(
+    request: Request,
+    merchant_id: str = Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+) -> dict:
     return request.app.state.payment_model.info(merchant_id)
 
 

@@ -1,4 +1,8 @@
-"""FastAPI backend for the fraud dashboard, backed by PostgreSQL."""
+"""HTTP entry point for the PostgreSQL-backed fraud dashboard.
+
+Routes coordinate authentication, storage and model calls. Reusable validation
+and serialization live in transaction_utils; database transactions live in storage.
+"""
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -13,28 +17,38 @@ import random
 import re
 import threading
 import time
+from typing import Literal
 from urllib.parse import urlencode
 import uuid
-from typing import Literal
 
 import httpx
 import jwt
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from dotenv import load_dotenv
 from starlette.concurrency import run_in_threadpool
 
+from app.config import validate_settings
+from app.middleware import BodySizeLimit
+from app.ml_client import request_model
+from app.payment_scoring import (
+    FEATURE_SCHEMA,
+    payment_model_info,
+    payment_prediction,
+    pending as pending_payment,
+    provider_features,
+)
 from app.schemas import (
     BatchInput,
+    ChangePasswordInput,
     CheckoutInput,
     LoginInput,
-    PaymentVerification,
     MockCheckoutCompletion,
+    PaymentVerification,
     ProfileInput,
     ReauthenticationInput,
-    ChangePasswordInput,
     RecoveryInput,
     RegisterInput,
     ReviewInput,
@@ -42,14 +56,19 @@ from app.schemas import (
     TransactionFeatures,
 )
 from app.security import (
-    current_user, hash_password, issue_token, issue_session, jwt_secret, public_user,
-    verify_password, new_recovery_codes, recovery_digest, session_details,
+    current_user,
+    hash_password,
+    issue_session,
+    issue_token,
+    jwt_secret,
+    new_recovery_codes,
+    public_user,
+    recovery_digest,
+    session_details,
+    verify_password,
 )
-from app.config import validate_settings
-from app.middleware import BodySizeLimit
-from app.ml_client import request_model
-from app.payment_scoring import FEATURE_SCHEMA, provider_features, payment_prediction, payment_model_info, pending as pending_payment
-from app.storage import Repository, DuplicateRecordError, MockCheckoutError
+from app.storage import DuplicateRecordError, MockCheckoutError, Repository
+from app.transaction_utils import serialize_transaction, validate_prediction
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -68,52 +87,14 @@ def fail(status: int, message: str, code: str) -> None:
     raise HTTPException(status_code=status, detail={"message": message, "code": code})
 
 
-def serialize_transaction(item: dict) -> dict:
-    return {
-        "id": str(item.get("_id", item.get("id"))),
-        "createdAt": item["createdAt"].astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-        "displayAmount": float(item["displayAmount"]),
-        "currency": item["currency"],
-        "source": item["source"],
-        "fraudProbability": item.get("fraudProbability"),
-        "riskLabel": item.get("riskLabel", "UNSCORED"),
-        "isFlagged": bool(item.get("isFlagged", False)),
-        "scoringStatus": item.get("scoringStatus", "pending_review"),
-        "scoringReason": item.get("scoringReason"),
-        "paymentMode": item.get("paymentMode"),
-        "modelVersion": item.get("modelVersion", ""),
-        "reviewDecision": item.get("reviewDecision"),
-        "stripePaymentIntentId": item.get("stripePaymentIntentId"),
-        "razorpayPaymentId": item.get("razorpayPaymentId"),
-    }
-
-
+# Historical dataset scoring uses PCA features. Provider payment scoring below
+# has its own feature schema and never substitutes historical sample scores.
 def ml_call(method: str, path: str, payload=None, *, params: dict | None = None):
     return request_model(method, path, payload, params=params)
 
 
 def score_transaction(features: dict) -> dict:
     return validate_prediction(ml_call("POST", "/predict", features))
-
-
-def validate_prediction(result: dict) -> dict:
-    if not isinstance(result, dict):
-        raise RuntimeError("The ML service returned an invalid score.")
-    probability = result.get("fraud_probability")
-    threshold = result.get("threshold")
-    if (
-        type(probability) not in (int, float)
-        or not math.isfinite(probability)
-        or not 0 <= probability <= 1
-        or result.get("risk_label") not in {"LOW", "MEDIUM", "HIGH"}
-        or not isinstance(result.get("is_fraud"), bool)
-        or type(threshold) not in (int, float)
-        or not math.isfinite(threshold)
-        or not 0 <= threshold <= 1
-        or not isinstance(result.get("model_version"), str)
-    ):
-        raise RuntimeError("The ML service returned an invalid score.")
-    return result
 
 
 def pick_sample(fraud: bool | None = None) -> dict:
@@ -124,6 +105,7 @@ def pick_sample(fraud: bool | None = None) -> dict:
 
 
 def save_scored_transaction(request: Request, data: dict, prediction_result=...) -> dict:
+    """Save a historical prediction, or retain the row for review if scoring fails."""
     features = data.get("features")
     common = {
         "features": features,
@@ -229,6 +211,7 @@ def resolve_captured_payment(request: Request, payment: dict, event_id: str | No
     return saved
 
 
+# Application lifecycle and shared HTTP policies.
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     validate_settings()
@@ -348,6 +331,8 @@ def health(request: Request):
     return {"status": "ok", "database": True}
 
 
+# Account routes: protected handlers derive account identity from current_user,
+# never from a user ID supplied in the request body.
 @app.post("/api/auth/register", status_code=201)
 def register(body: RegisterInput, request: Request):
     recovery_codes = new_recovery_codes()
@@ -462,6 +447,7 @@ def logout_all(request: Request, user: dict = Depends(current_user)):
     return Response(status_code=204)
 
 
+# Historical analysis and account-scoped transaction review.
 @app.post("/api/predictions/batch")
 def batch_predictions(body: BatchInput, _user: dict = Depends(current_user)):
     try:
@@ -626,6 +612,7 @@ def unread_count(request: Request, user: dict = Depends(current_user)):
 
 
 def payment_status() -> dict:
+    """Select checkout availability; mock mode takes precedence over provider keys."""
     if os.getenv("MOCK_CHECKOUT_ENABLED", "false").lower() == "true":
         return {"provider": "mock", "mode": "mock", "enabled": True, "reason": None}
     key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
@@ -723,15 +710,31 @@ def checkout_session(body: CheckoutInput, request: Request, user: dict = Depends
 
 
 def create_mock_checkout_session(request: Request, user: dict, amount_paise: int) -> dict:
+    """Bind a short-lived mock token to one saved order and its signed-in owner."""
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(minutes=20)
     order_id = "mock_order_" + uuid.uuid4().hex
     request.app.state.db.create_mock_checkout(order_id, user["_id"], amount_paise, expires_at)
-    token = jwt.encode({"sub": str(user["_id"]), "type": "mock_checkout", "provider": "mock",
-        "aud": "fraud-mock-checkout", "iss": "fraud-api", "iat": now, "exp": expires_at,
-        "order_id": order_id, "amount": amount_paise, "currency": "inr"}, jwt_secret(), algorithm="HS256")
-    query = urlencode({"provider": "mock", "mode": "mock", "order_id": order_id,
-        "amount": amount_paise, "currency": "INR", "session_token": token})
+    token = jwt.encode({
+        "sub": str(user["_id"]),
+        "type": "mock_checkout",
+        "provider": "mock",
+        "aud": "fraud-mock-checkout",
+        "iss": "fraud-api",
+        "iat": now,
+        "exp": expires_at,
+        "order_id": order_id,
+        "amount": amount_paise,
+        "currency": "inr",
+    }, jwt_secret(), algorithm="HS256")
+    query = urlencode({
+        "provider": "mock",
+        "mode": "mock",
+        "order_id": order_id,
+        "amount": amount_paise,
+        "currency": "INR",
+        "session_token": token,
+    })
     return {"url": f"{os.getenv('CLIENT_URL', 'http://localhost:5173').rstrip('/')}/checkout?{query}"}
 
 
@@ -740,24 +743,31 @@ def complete_mock_checkout(body: MockCheckoutCompletion, request: Request, user:
     if os.getenv("MOCK_CHECKOUT_ENABLED", "false").lower() != "true":
         fail(503, "Mock checkout is not enabled.", "PAYMENTS_UNAVAILABLE")
     try:
-        claims = jwt.decode(body.sessionToken, jwt_secret(), algorithms=["HS256"],
+        claims = jwt.decode(
+            body.sessionToken, jwt_secret(), algorithms=["HS256"],
             audience="fraud-mock-checkout", issuer="fraud-api",
-            options={"require": ["sub", "type", "provider", "exp", "iat", "order_id", "amount", "currency"]})
+            options={"require": ["sub", "type", "provider", "exp", "iat", "order_id", "amount", "currency"]},
+        )
     except jwt.ExpiredSignatureError:
         fail(410, "Mock checkout has expired. Start a new checkout.", "CHECKOUT_EXPIRED")
     except jwt.PyJWTError:
         fail(400, "Mock checkout session is invalid.", "INVALID_MOCK_CHECKOUT_SESSION")
-    if (claims.get("type") != "mock_checkout" or claims.get("provider") != "mock"
-            or not isinstance(claims.get("order_id"), str)
-            or re.fullmatch(r"mock_order_[a-f0-9]{32}", claims["order_id"]) is None
-            or type(claims.get("amount")) is not int or not 100 <= claims["amount"] <= 99999999
-            or claims.get("currency") != "inr"):
+    if (
+        claims.get("type") != "mock_checkout" or claims.get("provider") != "mock"
+        or not isinstance(claims.get("order_id"), str)
+        or re.fullmatch(r"mock_order_[a-f0-9]{32}", claims["order_id"]) is None
+        or type(claims.get("amount")) is not int or not 100 <= claims["amount"] <= 99999999
+        or claims.get("currency") != "inr"
+    ):
         fail(400, "Mock checkout session is invalid.", "INVALID_MOCK_CHECKOUT_SESSION")
     if claims["sub"] != str(user["_id"]):
         fail(404, "Mock checkout was not found.", "NOT_FOUND")
+    # The repository locks the order and commits its outcome with any transaction.
+    # Identical retries return that result; a different terminal outcome is rejected.
     try:
-        result = request.app.state.db.complete_mock_checkout(claims["order_id"], user["_id"],
-            claims["amount"], claims["currency"], body.outcome)
+        result = request.app.state.db.complete_mock_checkout(
+            claims["order_id"], user["_id"], claims["amount"], claims["currency"], body.outcome,
+        )
     except MockCheckoutError as error:
         if str(error) == "expired":
             fail(410, "Mock checkout has expired. Start a new checkout.", "CHECKOUT_EXPIRED")
@@ -766,7 +776,10 @@ def complete_mock_checkout(body: MockCheckoutCompletion, request: Request, user:
         fail(400, "Mock checkout session does not match its stored order.", "INVALID_MOCK_CHECKOUT_SESSION")
     if result is None:
         fail(404, "Mock checkout was not found.", "NOT_FOUND")
-    return {"status": result["status"], "transaction": serialize_transaction(result["transaction"]) if result["transaction"] else None}
+    return {
+        "status": result["status"],
+        "transaction": serialize_transaction(result["transaction"]) if result["transaction"] else None,
+    }
 
 
 @app.post("/api/payments/verify")

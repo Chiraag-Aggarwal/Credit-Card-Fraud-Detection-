@@ -1,3 +1,6 @@
+"""Load trusted historical artifacts and validate their metadata and predictions."""
+
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -6,6 +9,7 @@ import warnings
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from pydantic import ValidationError
 from sklearn.exceptions import InconsistentVersionWarning
 
@@ -17,6 +21,8 @@ MODEL_PATH = ARTIFACTS_DIR / "model.joblib"
 THRESHOLD_PATH = ARTIFACTS_DIR / "threshold.json"
 METRICS_PATH = ARTIFACTS_DIR / "metrics.json"
 FEATURE_COLUMNS = ["Time", *[f"V{i}" for i in range(1, 29)], "Amount"]
+# Estimator, decision threshold, test metrics, version, and threshold metadata.
+ModelBundle = tuple[Any, float, dict[str, Any], str, dict[str, Any]]
 
 
 def predict_probabilities(model: Any, rows: pd.DataFrame) -> np.ndarray:
@@ -47,8 +53,12 @@ def _read_json(path: Path) -> dict[str, Any]:
     return content
 
 
-def _load_model_bundle(model_path: Path, threshold_path: Path, metrics_path: Path) -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
-    """Load the model and its metadata once as the API starts."""
+def _load_model_bundle(
+    model_path: Path,
+    threshold_path: Path,
+    metrics_path: Path,
+) -> ModelBundle:
+    """Validate a saved model with the threshold and metrics from its training run."""
     if not model_path.is_file():
         raise FileNotFoundError(f"Required model artifact is missing: {model_path}")
     try:
@@ -117,18 +127,15 @@ def _load_model_bundle(model_path: Path, threshold_path: Path, metrics_path: Pat
     return model, float(threshold), metrics, model_version, threshold_data
 
 
-def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
+def load_model_artifacts() -> ModelBundle:
     """Load the default model; existing routes retain the published XGBoost."""
     return _load_model_bundle(MODEL_PATH, THRESHOLD_PATH, METRICS_PATH)
 
 
-def load_alternative_model_artifacts(model_name: str) -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
+def load_alternative_model_artifacts(model_name: str) -> ModelBundle:
     """Load only a named, committed, checksum-verified alternative artifact."""
     if model_name != "random_forest":
         raise ValueError("Unsupported alternative model.")
-    import hashlib
-    import sklearn
-
     directory = ARTIFACTS_DIR / "random_forest"
     model_path = directory / "model.joblib"
     provenance = _read_json(directory / "provenance.json")
@@ -136,7 +143,11 @@ def load_alternative_model_artifacts(model_name: str) -> tuple[Any, float, dict[
         raise RuntimeError("Alternative model feature schema does not match.")
     if provenance.get("scikit_learn_version") != sklearn.__version__:
         raise RuntimeError("Alternative model runtime version does not match.")
-    if not model_path.is_file() or hashlib.sha256(model_path.read_bytes()).hexdigest() != provenance.get("model_sha256"):
+    # Check the expected artifact before joblib deserializes the estimator.
+    if (
+        not model_path.is_file()
+        or hashlib.sha256(model_path.read_bytes()).hexdigest() != provenance.get("model_sha256")
+    ):
         raise RuntimeError("Alternative model checksum does not match.")
     result = _load_model_bundle(model_path, directory / "threshold.json", directory / "metrics.json")
     if result[3] != "random-forest-v1":

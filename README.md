@@ -72,6 +72,8 @@ React dashboard -> Python FastAPI API -> PostgreSQL
 
 The old Express implementation remains in server/legacy-express/ for reference. Do not deploy it.
 
+For a guided tour of the folders and a transaction's path through the application, see [the code guide](docs/CODE_GUIDE.md).
+
 ## What the AI results mean
 
 The historical models use the ULB/Kaggle dataset: Time, V1–V28, and Amount. Training splits data before fitting/resampling, compares logistic regression, XGBoost and Random Forest, selects the threshold using validation data, and evaluates on a held-out test split. Isolation Forest is a research baseline.
