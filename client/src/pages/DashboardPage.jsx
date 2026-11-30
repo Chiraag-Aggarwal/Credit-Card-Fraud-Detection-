@@ -6,7 +6,6 @@ import DashboardHeader from '../components/DashboardHeader'
 import DashboardSkeleton from '../components/DashboardSkeleton'
 import KpiCard from '../components/KpiCard'
 import RiskHistogramChart from '../components/RiskHistogramChart'
-import ModelCard from '../components/ModelCard'
 import PaymentModelCard from '../components/PaymentModelCard'
 import PaymentAvailabilityNotice from '../components/PaymentAvailabilityNotice'
 import TimeSeriesChart from '../components/TimeSeriesChart'
@@ -213,14 +212,11 @@ export default function DashboardPage() {
         onRetry={refreshTransactions}
       />
       <PaymentModelCard />
-      <ModelCard />
-      {paymentStatus?.enabled && (
+      {paymentStatus?.enabled && paymentStatus.provider !== 'mock' && (
         <p className="text-muted px-1 text-xs">
-          {paymentStatus.provider === 'mock'
-            ? t('Mock checkout simulates success, decline or cancellation. No real money is moved.', 'नमूना चेकआउट में सफलता, अस्वीकृति या रद्द करने का अभ्यास करें। असली पैसे नहीं कटते।')
-            : paymentStatus.mode === 'test'
-              ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।')
-              : t('Live checkout charges real money. Check each payment’s scoring and review status.', 'असली भुगतान में पैसे कटते हैं। हर भुगतान के स्कोर और समीक्षा की स्थिति जाँचें।')}
+          {paymentStatus.mode === 'test'
+            ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।')
+            : t('Live checkout charges real money. Check each payment’s scoring and review status.', 'असली भुगतान में पैसे कटते हैं। हर भुगतान के स्कोर और समीक्षा की स्थिति जाँचें।')}
         </p>
       )}
     </div>

@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
+from app.ensemble import load_ensemble_metadata, predict_components
 from app.model_loader import (
     FEATURE_COLUMNS,
     ModelBundle,
@@ -25,6 +26,7 @@ from app.model_loader import (
 from app.payment_features import PaymentFeatures
 from app.payment_model import load_payment_model
 from app.schemas import (
+    ComponentPrediction,
     ExplanationResponse,
     FeatureImpact,
     ModelInfoResponse,
@@ -35,7 +37,7 @@ from app.schemas import (
 
 logger = logging.getLogger("fraud_detection_api")
 MAX_BATCH_SIZE = 100
-HistoricalModelName = Literal["xgboost", "random_forest"]
+HistoricalModelName = Literal["xgboost", "random_forest", "ensemble"]
 
 
 @asynccontextmanager
@@ -245,6 +247,9 @@ async def model_info(
     request: Request,
     model: HistoricalModelName = Query(default="xgboost"),
 ) -> ModelInfoResponse:
+    if model == "ensemble":
+        _, _, info = await ensemble_components(request)
+        return info
     _, threshold, metrics, model_version, threshold_settings = await historical_model(request, model)
     return ModelInfoResponse(
         model_version=model_version,
@@ -268,6 +273,7 @@ async def model_info(
 @app.post(
     "/predict",
     response_model=PredictionResponse,
+    response_model_exclude_none=True,
     dependencies=[Depends(verify_api_key)],
 )
 async def predict(
@@ -292,6 +298,7 @@ async def explain(
 @app.post(
     "/predict/batch",
     response_model=list[PredictionResponse],
+    response_model_exclude_none=True,
     dependencies=[Depends(verify_api_key)],
 )
 async def predict_batch(
@@ -302,11 +309,48 @@ async def predict_batch(
     request: Request,
     model: HistoricalModelName = Query(default="xgboost"),
 ) -> list[PredictionResponse]:
-    estimator, threshold, _, version, _ = await historical_model(request, model)
     rows = pd.DataFrame(
         [transaction.model_dump() for transaction in transactions],
         columns=FEATURE_COLUMNS,
     )
+    if model == "ensemble":
+        xgboost, random_forest, info = await ensemble_components(request)
+        try:
+            xgboost_scores, forest_scores = await run_in_threadpool(
+                predict_components, xgboost, random_forest, rows,
+            )
+        except Exception:
+            raise HTTPException(status_code=503, detail="Both models must produce valid ensemble predictions.") from None
+        results = []
+        for xgboost_score, forest_score in zip(xgboost_scores, forest_scores, strict=True):
+            breakdown = [
+                ComponentPrediction(
+                    model=name,
+                    model_version=bundle[3],
+                    fraud_probability=float(score),
+                    threshold=bundle[1],
+                    is_fraud=bool(score >= bundle[1]),
+                )
+                for name, score, bundle in (
+                    ("xgboost", xgboost_score, xgboost),
+                    ("random_forest", forest_score, random_forest),
+                )
+            ]
+            # Fixed weights reproduce the previous validation-only comparison.
+            # Disagreement is shown explicitly; it is not proof of fraud.
+            probability = float((xgboost_score + forest_score) / 2)
+            results.append(PredictionResponse(
+                fraud_probability=probability,
+                threshold=info.threshold,
+                model_version=info.model_version,
+                risk_label=historical_risk_label(probability, info.threshold),
+                is_fraud=probability >= info.threshold,
+                model_breakdown=breakdown,
+                models_agree=breakdown[0].is_fraud == breakdown[1].is_fraud,
+            ))
+        return results
+
+    estimator, threshold, _, version, _ = await historical_model(request, model)
     try:
         # One vectorized call avoids rebuilding a frame and invoking 128 trees
         # separately for every row. Keep CPU work off the async request loop.
@@ -323,6 +367,17 @@ async def predict_batch(
         )
         for probability in probabilities
     ]
+
+
+async def ensemble_components(request: Request):
+    """Resolve both models and their compatible recorded comparison together."""
+    xgboost = await historical_model(request, "xgboost")
+    random_forest = await historical_model(request, "random_forest")
+    try:
+        info = await run_in_threadpool(load_ensemble_metadata, xgboost, random_forest)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The ensemble evaluation does not match the available models.") from None
+    return xgboost, random_forest, info
 
 
 async def historical_model(request: Request, name: str) -> ModelBundle:

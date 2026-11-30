@@ -75,6 +75,7 @@ class ReviewInput(StrictModel):
 
 
 FEATURES = ["Time", *[f"V{i}" for i in range(1, 29)], "Amount"]
+HistoricalModel = Literal["xgboost", "random_forest", "ensemble"]
 
 
 class TransactionFeatures(StrictModel):
@@ -112,7 +113,7 @@ class TransactionFeatures(StrictModel):
 
 class BatchInput(StrictModel):
     transactions: list[TransactionFeatures] = Field(min_length=1, max_length=100)
-    model: Literal["xgboost", "random_forest"] = "xgboost"
+    model: HistoricalModel = "xgboost"
 
 
 class CheckoutInput(StrictModel):

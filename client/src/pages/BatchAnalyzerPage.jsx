@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import apiClient, { getApiErrorMessage } from '../api/client'
 import Icon from '../components/Icon'
-import ModelCard from '../components/ModelCard'
+import BatchModelBreakdown from '../components/BatchModelBreakdown'
 import { usePreferences } from '../context/PreferencesContext'
 import useRequestScope from '../hooks/useRequestScope'
 
@@ -110,6 +110,7 @@ export default function BatchAnalyzerPage() {
     ? '—'
     : new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(value)
   const flaggedCount = items.filter((item) => item.isFlagged).length
+  const hasModelBreakdown = items.some((item) => Array.isArray(item.modelBreakdown))
   const riskText = (value) => ({ LOW: t('LOW', 'कम'), MEDIUM: t('MEDIUM', 'मध्यम'), HIGH: t('HIGH', 'अधिक'), UNSCORED: t('UNSCORED', 'स्कोर नहीं') }[value] || value)
   const errorMessage = error?.translations
     ? t(...error.translations)
@@ -126,7 +127,7 @@ export default function BatchAnalyzerPage() {
         <span className="status-badge">{t('Up to 100 transactions', 'अधिकतम 100 लेन-देन')}</span>
       </header>
 
-      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-2">
+      <div className="min-w-0">
         <form aria-busy={loading} className="ui-card min-w-0 p-5 sm:p-6" onSubmit={analyze}>
           <h2 className="text-xl font-bold">{t('Transaction data', 'लेन-देन का डेटा')}</h2>
           <p className="text-muted mt-2 text-sm leading-relaxed">{t('Choose a CSV file with Time, V1–V28 and Amount columns. A Class column is allowed but ignored.', 'Time, V1–V28 और Amount कॉलम वाली CSV फ़ाइल चुनें। Class कॉलम हो सकता है, लेकिन उसे इस्तेमाल नहीं किया जाता।')}</p>
@@ -154,8 +155,9 @@ export default function BatchAnalyzerPage() {
             <select className="field-input w-full" id="batch-model" disabled={loading || isMockMode} value={modelChoice} onChange={(event) => { setModelChoice(event.target.value); setItems([]); setModelVersion(''); setError(null) }}>
               <option value="xgboost">XGBoost</option>
               <option value="random_forest">Random Forest</option>
+              <option value="ensemble">{t('Combined: XGBoost + Random Forest', 'संयुक्त: XGBoost + Random Forest')}</option>
             </select>
-            <p className="text-muted mt-2 text-xs">{t('Both models use the same historical dataset columns. Run the same CSV with each to compare predictions. Payment AI is a separate model.', 'दोनों मॉडल पुराने डेटासेट के एक जैसे कॉलम उपयोग करते हैं। अनुमान की तुलना के लिए उसी CSV को दोनों से जाँचें। भुगतान AI अलग मॉडल है।')}</p>
+            <p className="text-muted mt-2 text-xs">{t('Choose one model or combine both. The combined option averages their probabilities and uses its own review threshold. It is not guaranteed to be more accurate.', 'एक मॉडल चुनें या दोनों को साथ उपयोग करें। संयुक्त विकल्प दोनों संभावनाओं का औसत लेकर अपनी समीक्षा सीमा उपयोग करता है। इससे अधिक सटीकता की गारंटी नहीं मिलती।')}</p>
           </div>
           {isMockMode && <p className="status-notice mt-4 text-sm" role="status">{t('Mock mode: these scores are examples, not predictions from the trained model.', 'मॉक मोड: ये स्कोर केवल उदाहरण हैं, प्रशिक्षित मॉडल के अनुमान नहीं।')}</p>}
           {errorMessage && <p className="status-error mt-4 text-sm" role="alert">{errorMessage}</p>}
@@ -163,7 +165,6 @@ export default function BatchAnalyzerPage() {
             <Icon name="layers" size={18} />{loading ? t('Scoring transactions…', 'लेन-देन का स्कोर बन रहा है…') : t('Analyse CSV sample', 'CSV का विश्लेषण करें')}
           </button>
         </form>
-        <ModelCard modelChoice={modelChoice} />
       </div>
 
       <section aria-labelledby="batch-results-title" className="ui-card min-w-0 overflow-hidden">
@@ -176,19 +177,30 @@ export default function BatchAnalyzerPage() {
         </div>
         {items.length > 0 ? (
           <div aria-label={t('Batch analysis results', 'बैच विश्लेषण के नतीजे')} className="table-scroll" tabIndex={0}>
-            <table className="data-table min-w-[620px]">
+            <table className={'data-table ' + (hasModelBreakdown ? 'min-w-[900px]' : 'min-w-[620px]')}>
               <thead><tr>
                 <th scope="col">{t('CSV row', 'CSV पंक्ति')}</th>
                 <th scope="col">{t('Fraud probability', 'धोखाधड़ी की संभावना')}</th>
                 <th scope="col">{t('Risk', 'जोखिम')}</th>
-                <th scope="col">{t('Decision', 'निर्णय')}</th>
+                <th scope="col">{t('Decision and reason', 'निर्णय और कारण')}</th>
+                {hasModelBreakdown && <th scope="col">{t('Model comparison', 'मॉडल की तुलना')}</th>}
               </tr></thead>
               <tbody>{items.map((item) => (
                 <tr key={item.index}>
                   <td>{item.index + 2}</td>
                   <td className="font-semibold">{formatProbability(item.fraudProbability)}</td>
                   <td><span className="status-badge" data-risk={item.riskLabel}>{riskText(item.riskLabel)}</span></td>
-                  <td className="text-muted">{item.isFlagged ? t('Review as potential fraud', 'संभावित धोखाधड़ी के लिए जाँचें') : t('Below model threshold', 'मॉडल की सीमा से कम')}</td>
+                  <td>
+                    <p className="font-semibold">{item.isFlagged ? t('Review as potential fraud', 'संभावित धोखाधड़ी के लिए जाँचें') : t('Below model threshold', 'मॉडल की सीमा से कम')}</p>
+                    <p className="text-muted mt-1 max-w-64 text-xs leading-relaxed">
+                      {item.fraudProbability == null
+                        ? t('No model score is available. Verify manually.', 'मॉडल स्कोर उपलब्ध नहीं है। मैन्युअल जाँच करें।')
+                        : item.isFlagged
+                          ? t('The score meets or exceeds the model’s review threshold. This is a risk signal, not proof of fraud.', 'स्कोर मॉडल की समीक्षा सीमा के बराबर या उससे अधिक है। यह जोखिम का संकेत है, धोखाधड़ी का प्रमाण नहीं।')
+                          : t('The score is below the model’s review threshold. This does not verify that a transaction is legitimate.', 'स्कोर मॉडल की समीक्षा सीमा से कम है। इससे लेन-देन का वैध होना सत्यापित नहीं होता।')}
+                    </p>
+                  </td>
+                  {hasModelBreakdown && <td><BatchModelBreakdown item={item} /></td>}
                 </tr>
               ))}</tbody>
             </table>

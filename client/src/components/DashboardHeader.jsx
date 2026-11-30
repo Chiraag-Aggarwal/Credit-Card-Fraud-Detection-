@@ -16,7 +16,7 @@ export default function DashboardHeader({
   if (activeAction === 'checkout') {
     checkoutLabel = t('Starting checkout…', 'चेकआउट शुरू हो रहा है…')
   } else if (paymentStatus?.provider === 'mock' && paymentStatus?.enabled) {
-    checkoutLabel = t('Try mock checkout', 'नमूना चेकआउट आज़माएँ')
+    checkoutLabel = t('Try test payment', 'टेस्ट भुगतान आज़माएँ')
   } else if (paymentStatus?.mode === 'test') {
     checkoutLabel = t('Pay with Razorpay (test)', 'Razorpay से भुगतान (टेस्ट)')
   } else if (paymentStatus?.mode === 'live') {

@@ -1,4 +1,5 @@
 const paths = {
+  receipt: ['M5 3h14v19l-3-2-4 2-4-2-3 2V3Z', 'M8 8h8', 'M8 12h8', 'M8 16h5'],
   shield: ['M12 3 3.5 6v6c0 4.5 8.5 9 8.5 9s8.5-4.5 8.5-9V6L12 3Z', 'm8 12 2.5 2.5L16 9'],
   dashboard: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
   flag: ['m12 3 10 18H2L12 3Z', 'M12 9v4', 'M12 17h.01'],

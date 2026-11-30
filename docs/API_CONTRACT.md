@@ -186,7 +186,7 @@ No request body. Returns `204` with no response body after invalidating every se
 
 #### `POST /api/predictions/batch` - token required
 
-The optional request field `model` is `xgboost` (default) or `random_forest`. Both use the documented historical PCA features; neither is the separate Razorpay payment model. Unknown model names return `422`. Selecting a model changes only this batch request and its returned model versions, not the simulator or other users' settings.
+The optional request field `model` is `xgboost` (default), `random_forest`, or `ensemble`. All selections use the documented historical PCA features; none is the separate Razorpay payment model. Unknown model names return `422`. Selecting a model changes only this batch request and its returned model versions, not the simulator or other users' settings.
 
 Scores 1–100 transactions without saving them. Each item must contain exactly `Time`, `V1` through `V28`, and `Amount`, matching the ML model input; all values must be finite and `Amount` must be non-negative. The optional dataset label `Class` must not be sent.
 
@@ -219,6 +219,42 @@ Response:
 ```
 
 `index` is zero-based in the submitted list. The result contains no input features, and predictions are not persisted.
+
+When `model` is `ensemble`, both trained historical models score each row. The combined probability is their fixed 50:50 arithmetic mean, evaluated against the ensemble's own validation-selected threshold. This optional comparison does not promise an improvement over XGBoost. Each result item additionally contains `modelBreakdown` and `modelsAgree`; these fields are omitted for the two single-model selections.
+
+Example ensemble result item (illustrative probabilities):
+
+```json
+{
+  "index": 0,
+  "fraudProbability": 0.15,
+  "riskLabel": "MEDIUM",
+  "isFlagged": false,
+  "threshold": 0.23956320851322158,
+  "modelVersion": "xgboost-random-forest-ensemble-v1",
+  "modelBreakdown": [
+    {
+      "model": "xgboost",
+      "modelVersion": "xgboost-v1",
+      "fraudProbability": 0.2,
+      "threshold": 0.07952085882425308,
+      "isFlagged": true
+    },
+    {
+      "model": "random_forest",
+      "modelVersion": "random-forest-v1",
+      "fraudProbability": 0.1,
+      "threshold": 0.29292822656415335,
+      "isFlagged": false
+    }
+  ],
+  "modelsAgree": false
+}
+```
+
+`modelBreakdown` always contains exactly two items in the order `xgboost`, then `random_forest`. Each model uses its own threshold for `isFlagged`. `modelsAgree` means those two flags agree; it does not mean either prediction is proven correct. The API checks finite probabilities/thresholds between 0 and 1, component identity/order, flags, agreement and the arithmetic mean. A missing, unavailable or inconsistent component produces `503 ML_UNAVAILABLE` for the batch, with no silent single-model fallback. Component results are never added to the persisted `Transaction` object.
+
+Screenshot text extraction is a client-only OCR feature: it adds no image-upload API, database record or screenshot-scoring endpoint. Screenshot text does not contain the model's required anonymous PCA features, so a screenshot alone receives no fraud probability. Only a complete, compatible historical feature row may be submitted for model scoring; the app must not invent `V1`–`V28` values from image text.
 
 #### `GET /api/transactions` - token required
 
@@ -532,7 +568,7 @@ Configure the Razorpay webhook to send `payment.captured` events to this path. T
 
 #### `GET /api/model-info` - token required
 
-Optional query parameter `model=xgboost|random_forest` selects the historical model; omission defaults to XGBoost. The response shape below is the same for either model and contains that model's own measured metrics. An unknown selection returns `422`; an unavailable selected artifact returns `503 ML_UNAVAILABLE` without silently using another model.
+Optional query parameter `model=xgboost|random_forest|ensemble` selects the historical model; omission defaults to XGBoost. The response shape below is the same for all selections and contains that model's own measured metrics. For `ensemble`, the version is `xgboost-random-forest-ensemble-v1`, with the fixed-average model's threshold and held-out metrics, not the arithmetic mean of its components' evaluation metrics. An unknown selection returns `422`; an unavailable selected artifact returns `503 ML_UNAVAILABLE` without silently using another model.
 
 ```json
 {

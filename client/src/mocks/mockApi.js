@@ -390,7 +390,15 @@ function explainMockTransaction(config, id) {
   })
 }
 
+function selectMockModel(config, model = 'xgboost') {
+  if (!['xgboost', 'random_forest', 'ensemble'].includes(model)) {
+    rejectRequest(config, 422, 'Choose a supported historical model.', 'INVALID_INPUT')
+  }
+  return model
+}
+
 function scoreMockBatch(config, body) {
+  const model = selectMockModel(config, body.model)
   if (
     !Array.isArray(body.transactions) ||
     body.transactions.length < 1 ||
@@ -418,7 +426,7 @@ function scoreMockBatch(config, body) {
     const fraudProbability = Number((1 / (1 + Math.exp(-signal))).toFixed(6))
     const threshold = 0.5
     const riskLabel = fraudProbability >= threshold ? 'HIGH' : fraudProbability >= 0.25 ? 'MEDIUM' : 'LOW'
-    return {
+    const item = {
       index,
       fraudProbability,
       riskLabel,
@@ -426,6 +434,21 @@ function scoreMockBatch(config, body) {
       threshold,
       modelVersion: 'mock-v1-placeholder',
     }
+    if (model === 'ensemble') {
+      // Mock mode uses the same fake formula for each component, never trained artifacts.
+      // Keep single-model fixtures stable while exercising the optional comparison shape.
+      item.modelBreakdown = ['xgboost', 'random_forest'].map((component) => ({
+        model: component,
+        modelVersion: 'mock-v1-placeholder',
+        fraudProbability,
+        threshold,
+        isFlagged: fraudProbability >= threshold,
+      }))
+      item.fraudProbability = item.modelBreakdown.reduce((sum, component) => sum + component.fraudProbability, 0) / 2
+      item.modelsAgree = item.modelBreakdown[0].isFlagged === item.modelBreakdown[1].isFlagged
+      item.modelVersion = 'mock-ensemble-v1-placeholder'
+    }
+    return item
   })
 
   return makeResponse(config, 200, { count: items.length, items })
@@ -476,9 +499,10 @@ function completeMockCheckout(config, body) {
   return makeResponse(config, 200, { status: checkout.outcome === 'success' ? 'completed' : checkout.outcome, transaction: checkout.transaction ? { ...checkout.transaction } : null })
 }
 
-function modelInfo(config) {
+function modelInfo(config, params) {
+  const model = selectMockModel(config, params.get('model') ?? undefined)
   return makeResponse(config, 200, {
-    model_version: 'mock-v1-placeholder',
+    model_version: model === 'ensemble' ? 'mock-ensemble-v1-placeholder' : 'mock-v1-placeholder',
     threshold: 0.5,
     min_precision: 0.9,
     trained_at: '2026-01-01T00:00:00.000Z',
@@ -639,7 +663,7 @@ export default async function mockApiAdapter(config) {
 
     if (method === 'get' && pathname === '/api/model-info') {
       requireUser(config)
-      return modelInfo(config)
+      return modelInfo(config, params)
     }
 
     if (method === 'get' && pathname === '/api/alerts/unread-count') {

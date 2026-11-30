@@ -35,6 +35,8 @@ Set TEST_DATABASE_URL to a disposable PostgreSQL database for the PostgreSQL tes
 
 Tests cover schema migration, persistence, IDs, decimal money, uniqueness, user isolation, authentication/profile validation, token purpose, stats/filters/pagination, review audits, model outages and batch simulation. Razorpay requests are mocked: tests check signatures, amount/order/currency mismatches, disabled payments, duplicate notifications and retryable unresolved payments. Payment-scoring tests also verify the provider-field allowlist, private storage, merchant scope, durable capture before inference, safe rescoring, preserved review decisions and model-unavailable states. No actual payment is made by these tests.
 
+Ensemble API tests verify forwarding, component order and identities, finite probability bounds, each threshold flag, flag agreement and the arithmetic mean. Malformed or missing components must return an availability error. Single-model response keys remain unchanged, and ensemble details must not be persisted as transaction fields.
+
 From ml-service/:
 
 ```powershell
@@ -46,6 +48,8 @@ python -m pip check
 
 The model suite loads the saved model, checks readiness/authentication and predictions, and covers preprocessing, split/resampling boundaries, threshold selection, explanations and replay generation. It does not retrain the full dataset on every run. The separate payment-model suite tests chronological splits and label-availability boundaries, calibration, input validation, artifact provenance/runtime checks, merchant isolation and disabled/untrained/expired behaviour. Synthetic test fixtures exercise those code paths only; their model files and metrics are not deployed or reported as real-payment performance.
 
+Historical ensemble tests also compare both component scores with their fixed average and validate the archived metadata and artifact hashes. Either component failing must prevent a combined result, with no single-model fallback. These checks reuse the saved models and must not rewrite artifacts, metrics or training records.
+
 ## Browser checks with real services
 
 Use VITE_USE_MOCK=false and the actual local API origin. Start PostgreSQL, the API and model service. Keep PAYMENTS_ENABLED=false for this checklist unless specifically testing Razorpay test credentials.
@@ -55,11 +59,20 @@ Use VITE_USE_MOCK=false and the actual local API origin. Start PostgreSQL, the A
 3. Filter flagged rows, page through results, view explanations, and mark rows legitimate/fraud. The alert count and flagged results must reflect decisions.
 4. Change the profile name; changing email must also require the current password. Refresh, log out, and sign in with the new email.
 5. Check a second user's account cannot see or change the first user's private records.
-6. Upload a compatible CSV and an invalid CSV. Confirm meaningful results and validation errors.
+6. Upload a compatible CSV and an invalid CSV. Try XGBoost, Random Forest and combined analysis. Check both component thresholds, agreement and the combined average; reasons must explain decisions without claiming confirmed fraud.
 7. Change English/Hindi, brightness, theme, font size and font family. Refresh to check persistence.
-8. Check 1440/390/320-pixel widths and direct refreshes of /flagged, /profile and /settings.
+8. Check 1440/390/320-pixel widths and direct refreshes of /flagged, /profile, /settings and /receipt.
 9. Verify disabled checkout is clearly explained. Do not report a fake payment success.
 10. Stop/restart the API and confirm PostgreSQL records remain. An unavailable model should result in manual review rather than fabricated scores.
+
+### Screenshot-review acceptance checks
+
+- Read a clear PNG/JPEG/WebP receipt in English and Hindi, then correct extracted text before checking details. Reject empty, oversized, invalid or excessively large-dimension images with a useful message.
+- Test blurry text, multiple amounts, conflicting statuses, future dates and sample/test wording. Findings must explain uncertainty; a clean-looking receipt must still say **Needs verification**.
+- Confirm displayed status is labelled as receipt text. No screenshot may receive a fraud probability, a guaranteed authenticity verdict or fabricated V1–V28 model inputs.
+- Cancel reading, clear the form, select another image and navigate away during OCR. Stale results must not overwrite the new screen, and worker/image resources must be released.
+- Inspect network activity: OCR runtime/language downloads are expected, but image bytes and extracted text must not be sent to the API or a third-party OCR service. Reloading must not restore a saved receipt or add a database transaction.
+- Check the results, editable text, progress and verification checklist on phone widths and in both interface languages. These are acceptance steps, not a claim of completed production verification.
 
 Use a dedicated test account for the security checks below. Do not print its password, tokens or recovery codes:
 

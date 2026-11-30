@@ -17,7 +17,6 @@ import random
 import re
 import threading
 import time
-from typing import Literal
 from urllib.parse import urlencode
 import uuid
 
@@ -44,6 +43,7 @@ from app.schemas import (
     BatchInput,
     ChangePasswordInput,
     CheckoutInput,
+    HistoricalModel,
     LoginInput,
     MockCheckoutCompletion,
     PaymentVerification,
@@ -68,7 +68,7 @@ from app.security import (
     verify_password,
 )
 from app.storage import DuplicateRecordError, MockCheckoutError, Repository
-from app.transaction_utils import serialize_transaction, validate_prediction
+from app.transaction_utils import ensemble_details, serialize_transaction, validate_prediction
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -467,6 +467,7 @@ def batch_predictions(body: BatchInput, _user: dict = Depends(current_user)):
                 "isFlagged": bool(result["is_fraud"]),
                 "threshold": float(result["threshold"]),
                 "modelVersion": result["model_version"],
+                **(ensemble_details(result) if body.model == "ensemble" else {}),
             })
         return {"count": len(items), "items": items}
     except Exception as error:
@@ -592,7 +593,7 @@ def explanation(transaction_id: str, request: Request, user: dict = Depends(curr
 
 
 @app.get("/api/model-info")
-def model_info(model: Literal["xgboost", "random_forest"] = Query("xgboost"), _user: dict = Depends(current_user)):
+def model_info(model: HistoricalModel = Query("xgboost"), _user: dict = Depends(current_user)):
     try:
         return ml_call("GET", "/model-info", params={"model": model})
     except Exception:

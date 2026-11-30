@@ -54,3 +54,61 @@ def validate_prediction(result: dict) -> dict:
     ):
         raise RuntimeError("The ML service returned an invalid score.")
     return result
+
+
+def ensemble_details(result: dict) -> dict:
+    """Validate both model outputs before exposing an ensemble comparison.
+
+    Only batch analysis calls this helper. Component predictions are never added
+    to the stored Transaction contract or used to invent scores for payments.
+    """
+    components = result.get("model_breakdown")
+    if not isinstance(components, list) or len(components) != 2:
+        raise RuntimeError("The ML service returned an invalid ensemble.")
+
+    breakdown = []
+    for component, expected_model in zip(components, ("xgboost", "random_forest")):
+        if not isinstance(component, dict):
+            raise RuntimeError("The ML service returned an invalid ensemble.")
+        probability = component.get("fraud_probability")
+        threshold = component.get("threshold")
+        version = component.get("model_version")
+        flagged = component.get("is_fraud")
+        if (
+            component.get("model") != expected_model
+            or type(probability) not in (int, float)
+            or not math.isfinite(probability)
+            or not 0 <= probability <= 1
+            or type(threshold) not in (int, float)
+            or not math.isfinite(threshold)
+            or not 0 <= threshold <= 1
+            or not isinstance(version, str) or not version.strip()
+            or type(flagged) is not bool
+            or flagged != (probability >= threshold)
+        ):
+            raise RuntimeError("The ML service returned an invalid ensemble.")
+        breakdown.append({
+            "model": expected_model,
+            "modelVersion": version,
+            "fraudProbability": float(probability),
+            "threshold": float(threshold),
+            "isFlagged": flagged,
+        })
+
+    mean_probability = sum(item["fraudProbability"] for item in breakdown) / 2
+    models_agree = breakdown[0]["isFlagged"] == breakdown[1]["isFlagged"]
+    risk_label = (
+        "HIGH" if result["fraud_probability"] >= result["threshold"]
+        else "MEDIUM" if result["fraud_probability"] >= result["threshold"] / 2
+        else "LOW"
+    )
+    if (
+        type(result.get("models_agree")) is not bool
+        or result["models_agree"] != models_agree
+        or not math.isclose(result["fraud_probability"], mean_probability, rel_tol=1e-9, abs_tol=1e-12)
+        or result["is_fraud"] != (result["fraud_probability"] >= result["threshold"])
+        or result["risk_label"] != risk_label
+        or not result["model_version"].strip()
+    ):
+        raise RuntimeError("The ML service returned an inconsistent ensemble.")
+    return {"modelBreakdown": breakdown, "modelsAgree": models_agree}

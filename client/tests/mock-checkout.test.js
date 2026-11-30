@@ -48,6 +48,6 @@ test('success UI accepts only an explicitly unscored mock transaction', () => {
   assert.throws(() => normalizeMockCheckoutResult({ status: 'completed', transaction: null }))
   assert.throws(() => normalizeMockCheckoutResult({ status: 'declined', transaction }))
   for (const status of ['declined', 'cancelled']) assert.deepEqual(normalizeMockCheckoutResult({ status, transaction: null }), { status, transaction: null })
-  assert.equal(sourceText('mock', (en) => en, 'mock'), 'Mock checkout')
+  assert.equal(sourceText('mock', (en) => en, 'mock'), 'Test payment')
   assert.match(scoringReasonText({ scoringStatus: 'pending_review', scoringReason: 'mock_payment' }, (en) => en), /no money moved/)
 })

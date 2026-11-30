@@ -22,8 +22,9 @@ New accounts start with no transactions. Register, save your recovery codes, and
 - Latest transactions refreshed every five seconds; alerts every 15 seconds.
 - Flagged transactions with date/risk filters, pagination, and manual decisions.
 - Historical simulation using genuine dataset rows and the trained model.
-- CSV batch analysis of up to 100 compatible rows, with XGBoost or Random Forest, and historical model explanations.
-- Model version, threshold, precision, recall, F1, ROC-AUC, PR-AUC, and confusion matrix.
+- CSV batch analysis of up to 100 compatible rows, with XGBoost, Random Forest, or their fixed 50:50 combination, plus short threshold-based explanations.
+- Browser-local screenshot text recognition in English/Hindi, editable extracted details and a verification checklist.
+- Model version, threshold and evaluation metrics available in the model API and saved reports; the internal performance card is kept off the main dashboard.
 - English/Hindi, light/dark mode, four themes, font choices and text sizes.
 - Full-width desktop layout and responsive phone navigation.
 - PostgreSQL persistence, migrations, user scoping, review audits and payment uniqueness.
@@ -82,9 +83,19 @@ The saved XGBoost model's held-out results are precision **0.8300**, recall **0.
 
 Random Forest is also trained on the same historical split and can be selected in **Batch AI analysis**. Its held-out precision is **0.8617**, recall **0.8182**, F1 **0.8394**, and PR-AUC **0.8553**. XGBoost remains the default: it scored batches faster and had better recall and PR-AUC in this comparison. Batch predictions are vectorized; loading Random Forest is deferred until it is requested. These are measured tradeoffs, not a claim that combining models automatically improves accuracy. See [the comparison and reproduction guide](docs/RANDOM_FOREST.md).
 
+The optional **combined** batch choice averages the two probabilities equally. It shows each model's score, its own decision threshold, and whether their flags agree. Its recorded test F1 is **0.8351** and PR-AUC is **0.8629**; it did not beat XGBoost's validation PR-AUC and does not replace the default. The feature reuses the existing trained artifacts and archived evaluation without retraining or changing them. A short reason explains a threshold decision; it does not prove fraud. Both models must be available for a combined result.
+
 Razorpay does not provide the dataset's anonymous PCA features. A separate pipeline uses only verified payment amount, currency, method and timestamp, with account scoping. Captured payments are saved before a bounded scoring attempt. **This payment model is untrained** because no labelled merchant payment data has been supplied. Until a compatible, validated model is explicitly enabled, payments retain **null probability** and **UNSCORED / pending review**, with a clear reason. They receive no invented sample score. Manual review records a person's decision; it does not stop or reverse a captured payment.
 
 Simulation uses labelled historical samples and remains marked simulated. Batch analysis does not persist uploaded rows. The payment pipeline includes chronological training/evaluation, data and quality checks, model expiry, account checks and a guarded activation path. Training data and payment model artifacts stay private. Once trained and activated, **Retry payment AI** can score compatible saved payments without erasing human review decisions. Historical model scores and metrics never substitute for this separate payment model.
+
+## Screenshot review
+
+Open **Screenshot review**, choose a PNG, JPEG or WebP image up to 5 MB, and select English or English + Hindi. The browser reads the text with Tesseract OCR. Check and correct the extracted text before reviewing the amount, recipient, reference and status shown on the receipt.
+
+This tool highlights text that needs checking, such as conflicting statuses, unclear amounts or a future date, and supplies verification steps. **Every result says “Needs verification,” including screenshots with no obvious warning signs.** A screenshot can be edited; only the bank or payment provider can confirm the actual payment. The tool never assigns a screenshot fraud probability or invents the historical models' missing V1–V28 inputs.
+
+Images and extracted text stay in the current browser page; they are not uploaded to the API or saved to an account. OCR software and language files are downloaded from the website as needed. Clear the page or leave it to release the image and text. Avoid screenshots containing passwords, PINs, OTPs or sensitive customer information. See [data handling](PRIVACY.md).
 
 ## Run locally with real storage
 
@@ -139,7 +150,7 @@ For existing MongoDB records, follow the preview-first [PostgreSQL migration and
 
 ## Razorpay
 
-For a classroom presentation, set `MOCK_CHECKOUT_ENABLED=true` on the Python API and leave `PAYMENTS_ENABLED=false`, `ALLOW_LIVE_PAYMENTS=false` and frontend `VITE_USE_MOCK=false`. The dashboard's **Try mock checkout** button opens the local mock payment screen. A successful attempt saves one PostgreSQL transaction labelled **Mock checkout**; declined or cancelled attempts save no transaction. Repeating completion of the same order does not create a duplicate. No card, UPI, bank or provider credentials are needed or collected.
+For a classroom presentation, set `MOCK_CHECKOUT_ENABLED=true` on the Python API and leave `PAYMENTS_ENABLED=false`, `ALLOW_LIVE_PAYMENTS=false` and frontend `VITE_USE_MOCK=false`. The dashboard's **Try test payment** button opens the local mock payment screen. A successful attempt saves one PostgreSQL transaction labelled **Test payment**; declined or cancelled attempts save no transaction. Repeating completion of the same order does not create a duplicate. No card, UPI, bank or provider credentials are needed or collected. The checkout states that no money is charged.
 
 Mock checkout transactions remain `UNSCORED` with a null probability and a clear mock-payment reason. They have no valid model input features and never train or activate the real-payment model. Use **Simulate** or **Batch AI analysis** separately to demonstrate the trained historical models. The payment mock is independent of the whole-app in-memory mock adapter.
 

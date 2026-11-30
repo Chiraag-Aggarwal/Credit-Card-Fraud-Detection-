@@ -1,8 +1,8 @@
 # Random Forest alongside XGBoost
 
-The dashboard can use **XGBoost or Random Forest for Batch AI analysis**. XGBoost stays the default for saved historical simulations and their explanations. Choosing Random Forest for a batch does not change other users' models or alter the default model.
+The dashboard can use **XGBoost, Random Forest, or a fixed 50:50 combination for Batch AI analysis**. XGBoost stays the default for saved historical simulations and their explanations. Selecting another batch option does not change other users' models or alter the default model.
 
-Both models expect the historical dataset's `Time`, `V1`–`V28` and `Amount` fields. Neither model is used to invent a score for Razorpay payments. The separate payment model needs labelled payment records.
+Both models expect the historical dataset's `Time`, `V1`–`V28` and `Amount` fields. Neither model is used to invent a score for Razorpay payments or screenshots. Browser-local receipt OCR cannot recover those anonymous numerical features. Screenshot results always need verification and receive no fraud probability. The separate payment model needs labelled payment records.
 
 ## Training and comparison
 
@@ -18,7 +18,7 @@ The threshold was chosen on validation data with a precision floor of 80%. Test 
 | Random Forest | 0.7847 | 0.8617 | 0.8182 | 0.8394 | 0.8553 |
 | Fixed 50:50 average | 0.7963 | 0.8526 | 0.8182 | 0.8351 | 0.8629 |
 
-Random Forest produced fewer false alarms on the test split, but missed two more fraud rows. XGBoost ranked rare fraud cases better on validation data and was faster. **The combined model did not improve validation PR-AUC, so it is not deployed.** Its weights were fixed at 50:50; no weight search used the test data.
+Random Forest produced fewer false alarms on the test split, but missed two more fraud rows. XGBoost ranked rare fraud cases better on validation data and was faster. **The combined model did not improve validation PR-AUC, so XGBoost remains the default.** The recorded combination is now available as an optional batch choice for comparison. Its weights were fixed at 50:50; no weight search used the test data.
 
 Random Forest threshold: `0.29292822656415335`. Test confusion matrix, with rows actual and columns predicted:
 
@@ -29,6 +29,14 @@ Actual fraud                 18               81
 ```
 
 These are estimates on historical data, not evidence of current merchant fraud performance. A model probability is an estimate, not proof that a payment is fraudulent.
+
+## Optional combined results
+
+The combined probability is `(XGBoost probability + Random Forest probability) / 2`. Its separate validation-selected threshold is `0.23956320851322158`, with test confusion matrix `[[56849, 14], [18, 81]]` (rows actual, columns predicted). This simple average runs both estimators; it is not a faster replacement for one estimator.
+
+Each batch result also shows the component probabilities and each model's own threshold. `modelsAgree` means their individual fraud flags match, not that the payment is verified. The combined decision uses the average's threshold, so it can differ from an individual decision. Short explanations describe those comparisons. Existing XGBoost TreeSHAP explanations remain separate; no Random Forest or combined SHAP explanation is claimed.
+
+Enabling this option does not retrain or change the saved artifacts, thresholds or comparison files. The service verifies both artifact hashes and their metadata against the archived comparison before serving its results. If either model or that metadata is unavailable or incompatible, the combined request fails with an availability error instead of silently using one model. The version is `xgboost-random-forest-ensemble-v1`; its model-info `trained_at` field carries the archived evaluation timestamp because the fixed average has no separate training run.
 
 ## Efficiency
 
@@ -60,6 +68,6 @@ python -m pytest tests -q
 
 The training command checks the expected dataset counts and the original XGBoost confusion matrix, saves Random Forest in its own directory, and leaves the published default artifact unchanged. The loader verifies the forest's SHA-256, feature order and scikit-learn version before loading it.
 
-Authenticated ML requests can select `model=random_forest` on `GET /model-info` or `POST /predict/batch`; omitting the query keeps the default. The main API exposes the corresponding selection on its model information and batch analysis endpoints. Random Forest batch results do not claim XGBoost TreeSHAP explanations.
+Authenticated ML requests can select `model=random_forest` or `model=ensemble` on `GET /model-info` or `POST /predict/batch`; omitting the query keeps XGBoost. The main API exposes the corresponding selection on its model information and batch analysis endpoints. Only ensemble batch results add `modelBreakdown` and `modelsAgree`; single-model response shapes and stored transactions remain unchanged. See [the API contract](API_CONTRACT.md).
 
 See the [scikit-learn Random Forest reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.RandomForestClassifier.html) for the estimator parameters.

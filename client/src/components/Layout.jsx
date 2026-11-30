@@ -15,6 +15,7 @@ export default function Layout() {
     { to: '/', icon: 'dashboard', label: t('Dashboard', 'डैशबोर्ड'), short: t('Overview', 'सारांश') },
     { to: '/flagged', icon: 'flag', label: t('Flagged transactions', 'संदिग्ध लेनदेन'), short: t('Flagged', 'संदिग्ध') },
     { to: '/analyze', icon: 'layers', label: t('Batch AI analysis', 'बैच AI विश्लेषण'), short: t('Analyse', 'विश्लेषण') },
+    { to: '/receipt', icon: 'receipt', label: t('Screenshot review', 'स्क्रीनशॉट समीक्षा'), short: t('Receipt', 'रसीद') },
     { to: '/profile', icon: 'user', label: t('My profile', 'मेरी प्रोफ़ाइल'), short: t('Profile', 'प्रोफ़ाइल') },
     { to: '/settings', icon: 'settings', label: t('Appearance', 'दिखावट'), short: t('Settings', 'सेटिंग्स') },
   ]

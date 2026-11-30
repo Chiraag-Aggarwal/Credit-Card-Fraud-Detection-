@@ -20,18 +20,18 @@ export default function PaymentAvailabilityNotice({ status, checking, hasError, 
             </button>
           )}
         </div>
-        {status?.enabled && status.provider === 'mock' && <MockPaymentNotice t={t} />}
+        {status?.enabled && status.provider === 'mock' && <TestPaymentNotice t={t} />}
       </>
     )
   }
 
-  return status.provider === 'mock' ? <MockPaymentNotice t={t} /> : null
+  return status.provider === 'mock' ? <TestPaymentNotice t={t} /> : null
 }
 
-function MockPaymentNotice({ t }) {
+function TestPaymentNotice({ t }) {
   return (
     <p className="notice notice-warning text-sm" role="note">
-      {t('Mock checkout is active. Successful mock payments are saved as simulated records for review; no money is charged.', 'नमूना चेकआउट चालू है। सफल नमूना भुगतान समीक्षा के लिए सहेजे जाते हैं; पैसे नहीं कटते।')}
+      {t('Test payments are enabled. No money is charged.', 'टेस्ट भुगतान चालू है। पैसे नहीं कटते।')}
     </p>
   )
 }

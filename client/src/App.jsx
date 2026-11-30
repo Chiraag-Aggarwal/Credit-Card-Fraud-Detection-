@@ -7,6 +7,7 @@ import { usePreferences } from './context/PreferencesContext'
 // Load each page when needed so sign-in does not download the charts and CSV tools.
 const DashboardPage = lazy(() => import('./pages/DashboardPage'))
 const BatchAnalyzerPage = lazy(() => import('./pages/BatchAnalyzerPage'))
+const ScreenshotAnalysisPage = lazy(() => import('./pages/ScreenshotAnalysisPage'))
 const FlaggedTransactionsPage = lazy(() => import('./pages/FlaggedTransactionsPage'))
 const LoginPage = lazy(() => import('./pages/LoginPage'))
 const RegisterPage = lazy(() => import('./pages/RegisterPage'))
@@ -38,6 +39,7 @@ export default function App() {
             <Route index element={<DashboardPage />} />
             <Route path="flagged" element={<FlaggedTransactionsPage />} />
             <Route path="analyze" element={<BatchAnalyzerPage />} />
+            <Route path="receipt" element={<ScreenshotAnalysisPage />} />
             <Route path="profile" element={<ProfilePage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>

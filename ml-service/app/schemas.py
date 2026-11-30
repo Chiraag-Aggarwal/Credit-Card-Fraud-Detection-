@@ -38,6 +38,16 @@ class TransactionFeatures(BaseModel):
     Amount: float = Field(ge=0, allow_inf_nan=False)
 
 
+class ComponentPrediction(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    model: Literal["xgboost", "random_forest"]
+    model_version: str
+    fraud_probability: float = Field(ge=0, le=1)
+    threshold: float = Field(ge=0, le=1)
+    is_fraud: bool
+
+
 class PredictionResponse(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     fraud_probability: float = Field(ge=0, le=1)
@@ -45,6 +55,8 @@ class PredictionResponse(BaseModel):
     is_fraud: bool
     threshold: float = Field(ge=0, le=1)
     model_version: str
+    model_breakdown: list[ComponentPrediction] | None = Field(default=None, min_length=2, max_length=2)
+    models_agree: bool | None = None
 
 
 class ModelMetrics(BaseModel):
