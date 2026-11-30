@@ -25,5 +25,12 @@ export function scoringReasonText(item, t) {
   if (item.scoringStatus !== 'pending_review') return ''
   if (item.scoringReason === 'model_unavailable') return t('Model unavailable — needs manual review', 'मॉडल उपलब्ध नहीं — मैन्युअल समीक्षा ज़रूरी है')
   if (item.scoringReason === 'unsupported_payment_features') return t('Payment details cannot be scored by this model — needs manual review', 'इस मॉडल से भुगतान की जानकारी का स्कोर नहीं बन सकता — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_untrained') return t('Payment AI is untrained — needs labelled payment data and manual review', 'भुगतान AI प्रशिक्षित नहीं है — लेबल वाला भुगतान डेटा और मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_disabled') return t('Payment AI is not activated — needs manual review', 'भुगतान AI चालू नहीं है — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_scope_mismatch') return t('No model trained for this account — needs manual review', 'इस खाते के लिए प्रशिक्षित मॉडल नहीं है — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_expired') return t('Payment model needs retraining — needs manual review', 'भुगतान मॉडल को फिर प्रशिक्षण चाहिए — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_unsupported_features') return t('Payment is outside the model’s supported data — needs manual review', 'भुगतान मॉडल के समर्थित डेटा से बाहर है — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_invalid') return t('Payment model failed validation — needs manual review', 'भुगतान मॉडल की जाँच सफल नहीं हुई — मैन्युअल समीक्षा ज़रूरी है')
+  if (item.scoringReason === 'payment_model_unavailable') return t('Payment model unavailable — needs manual review', 'भुगतान मॉडल उपलब्ध नहीं है — मैन्युअल समीक्षा ज़रूरी है')
   return t('No model score — needs manual review', 'मॉडल स्कोर नहीं है — मैन्युअल समीक्षा ज़रूरी है')
 }

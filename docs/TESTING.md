@@ -33,7 +33,7 @@ python -m unittest discover -s tests -v
 
 Set TEST_DATABASE_URL to a disposable PostgreSQL database for the PostgreSQL tests and API integration tests. Each suite creates and drops only its own random test schema. Without the variable, API tests use temporary SQLite and the PostgreSQL variants are skipped. Deployed startup accepts PostgreSQL only.
 
-Tests cover schema migration, persistence, IDs, decimal money, uniqueness, user isolation, authentication/profile validation, token purpose, stats/filters/pagination, review audits, model outages and batch simulation. Razorpay requests are mocked: tests check signatures, amount/order/currency mismatches, disabled payments, duplicate notifications and retryable unresolved payments. No actual payment is made.
+Tests cover schema migration, persistence, IDs, decimal money, uniqueness, user isolation, authentication/profile validation, token purpose, stats/filters/pagination, review audits, model outages and batch simulation. Razorpay requests are mocked: tests check signatures, amount/order/currency mismatches, disabled payments, duplicate notifications and retryable unresolved payments. Payment-scoring tests also verify the provider-field allowlist, private storage, merchant scope, durable capture before inference, safe rescoring, preserved review decisions and model-unavailable states. No actual payment is made by these tests.
 
 From ml-service/:
 
@@ -44,7 +44,7 @@ python -m pytest tests -q
 python -m pip check
 ```
 
-The model suite loads the saved model, checks readiness/authentication and predictions, and covers preprocessing, split/resampling boundaries, threshold selection, explanations and replay generation. It does not retrain the full dataset on every run.
+The model suite loads the saved model, checks readiness/authentication and predictions, and covers preprocessing, split/resampling boundaries, threshold selection, explanations and replay generation. It does not retrain the full dataset on every run. The separate payment-model suite tests chronological splits and label-availability boundaries, calibration, input validation, artifact provenance/runtime checks, merchant isolation and disabled/untrained/expired behaviour. Synthetic test fixtures exercise those code paths only; their model files and metrics are not deployed or reported as real-payment performance.
 
 ## Browser checks with real services
 
@@ -70,7 +70,17 @@ Use a dedicated test account for the security checks below. Do not print its pas
 - Invalid account/code combinations must not identify which value was wrong. Check that repeated attempts are limited.
 - Confirm no password, session token or recovery code appears in server logs or permanent browser storage beyond the intended login token.
 
-Razorpay test checkout still needs provider credentials and a reachable configured webhook to verify the complete provider round trip. Unit tests, a disabled button, and mock checkout do not prove that external connection. Captured payments have no dataset-compatible features and must remain unscored for manual review.
+Razorpay test checkout still needs provider credentials and a reachable configured webhook to verify the complete provider round trip. Unit tests, a disabled button, and mock checkout do not prove that external connection. Webhook configuration remains the integration owner's task; see [PAYMENT_HANDOFF.md](PAYMENT_HANDOFF.md).
+
+### Payment-model acceptance checks
+
+The API extracts amount in paise, INR currency, method and provider creation time only after capture/order/amount/currency validation. It associates these inputs with the authenticated merchant, stores them privately, and sends them only to the separate payment scorer. It must not accept user-supplied replacement features, persist raw provider payloads, expose private feature fields in transaction JSON, or send payment rows to the historical V1–V28 model.
+
+Without a real labelled dataset and an activated compatible artifact, `/api/payment-model-info` must report a non-ready state with no invented metrics. A captured payment stays `UNSCORED / pending_review` with `fraudProbability: null` and a specific reason such as `payment_model_untrained`. Missing provider inputs use `unsupported_payment_features`. Verify that an inference outage does not lose the captured payment record.
+
+After a separately reviewed payment model is activated, verify its merchant/method/amount/expiry boundaries, a finite valid score and stored model version. Verify that retrying scoring uses only stored verified inputs, is limited to the transaction owner, preserves an existing human review and does not rescore a completed score. Old payment rows without verified inputs remain unavailable for rescoring. Historical explanation results must never be attached to a captured payment.
+
+The [payment model guide](../ml-service/README.md#collect-and-label-data-privately) describes genuine-data requirements, independent labels, training/evaluation gates and explicit activation. Neither test-mode charges nor a model prediction is a confirmed fraud label. Passing unit tests does not train or validate a model on real merchant traffic.
 
 ## Optional mock regression
 
@@ -86,7 +96,9 @@ Run the current public check after a deployment:
 python scripts/verify_deployment.py --max-wait 120
 ```
 
-It checks frontend routes and the main JavaScript asset, API/database health, allowed and rejected browser origins, anonymous account access, model readiness and the model's authentication boundary. Requests are read-only and retries are limited. It does not create users, move money, verify email delivery, test backups, or replace authenticated workflow testing. A nonzero exit status means at least one check failed. The GitHub **Check published website** workflow runs this same command only when manually requested.
+It checks frontend routes and the main JavaScript asset, API/database health, allowed and rejected browser origins, anonymous account access, model readiness and the model's authentication boundary. Requests are read-only and retries are limited. It does not create users, move money, verify email delivery, test backups, or replace authenticated workflow testing. A nonzero exit status means at least one check failed. The GitHub **Check published website** workflow runs this same command daily at 07:17 UTC (12:47 India time) and on manual request. A passing historical-model health check does not establish payment-model readiness. Notification delivery depends on the owner's GitHub settings and has not been established merely by adding the schedule.
+
+The operations suite also tests encrypted backup streaming, both child-process exit codes, time limits, rejection of repository output paths, preservation of existing archives and decoding without a database connection. A successful archive decode is not a database restore. Follow [FREE_OPERATIONS.md](FREE_OPERATIONS.md) for configuration and record actual backup/isolated restore runs separately; unit tests do not claim that production data was backed up.
 
 ## Historical local verification record — 25 November 2026
 

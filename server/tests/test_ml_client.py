@@ -56,6 +56,30 @@ class ModelClientTests(unittest.TestCase):
                     request_model("GET", "/model-info")
         send.assert_not_called()
 
+    def test_payment_scoring_has_short_single_attempt_and_scoped_info_query(self):
+        with patch("app.ml_client.httpx.request", return_value=self.response(503)) as send, patch("app.ml_client.time.sleep") as sleep:
+            with self.assertRaises(RuntimeError):
+                request_model("POST", "/predict/payment", {"amount_minor": 100})
+        send.assert_called_once()
+        sleep.assert_not_called()
+        self.assertLessEqual(send.call_args.kwargs["timeout"].read, 2)
+        with patch("app.ml_client.httpx.request", return_value=self.response(200, {"status": "untrained"})) as send:
+            self.assertEqual(request_model("GET", "/payment-model-info", params={"merchant_id": "owner"})["status"], "untrained")
+        self.assertEqual(send.call_args.kwargs["params"], {"merchant_id": "owner"})
+        with patch("app.ml_client.httpx.request") as send, self.assertRaises(RuntimeError):
+            request_model("GET", "/model-info", params={"merchant_id": "owner"})
+        send.assert_not_called()
+
+    def test_historical_model_choice_uses_an_allowlisted_query(self):
+        with patch("app.ml_client.httpx.request", return_value=self.response(200, [])) as send:
+            request_model("POST", "/predict/batch", [], params={"model": "random_forest"})
+        self.assertEqual(send.call_args.kwargs["params"], {"model": "random_forest"})
+        for path, params in (("/predict/batch", {"model": "other"}), ("/predict/payment", {"model": "xgboost"}),
+                             ("/model-info", {"model": "xgboost", "url": "https://other.example"})):
+            with patch("app.ml_client.httpx.request") as send, self.assertRaises(RuntimeError):
+                request_model("GET" if path == "/model-info" else "POST", path, params=params)
+            send.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

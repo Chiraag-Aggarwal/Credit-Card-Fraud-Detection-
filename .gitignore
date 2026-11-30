@@ -6,6 +6,9 @@ venv
 !.env.example
 *.dump
 *.backup
+*.dump.age
+*.pgpass
+pgpass.conf
 .pytest_cache/
 .coverage
 coverage/

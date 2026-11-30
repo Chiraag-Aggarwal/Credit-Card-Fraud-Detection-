@@ -151,6 +151,25 @@ class DeploymentApiTests(ApiTestCase):
         with patch.dict(os.environ, {"PAYMENTS_ENABLED": "true"}):
             self.assertEqual(self.client.get("/api/payments/status", headers=self.headers).json()["mode"], "test")
 
+    def test_batch_model_selection_is_explicit_and_unknown_models_are_rejected(self):
+        selected = {**PREDICTION, "model_version": "random-forest-fixture-v1"}
+        with patch("app.main.ml_call", return_value=[selected]) as model:
+            result = self.client.post("/api/predictions/batch", json={"model": "random_forest", "transactions": [FEATURES]}, headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["items"][0]["modelVersion"], "random-forest-fixture-v1")
+        self.assertEqual(model.call_args.kwargs, {"params": {"model": "random_forest"}})
+        with patch("app.main.ml_call", return_value=[PREDICTION]) as model:
+            self.assertEqual(self.client.post("/api/predictions/batch", json={"transactions": [FEATURES]}, headers=self.headers).status_code, 200)
+        self.assertEqual(model.call_args.kwargs, {"params": {"model": "xgboost"}})
+        with patch("app.main.ml_call") as model:
+            self.assertEqual(self.client.post("/api/predictions/batch", json={"model": "other", "transactions": [FEATURES]}, headers=self.headers).status_code, 422)
+            self.assertEqual(self.client.get("/api/model-info?model=other", headers=self.headers).status_code, 422)
+        model.assert_not_called()
+        with patch("app.main.ml_call", return_value={"model_version": "random-forest-fixture-v1"}) as model:
+            result = self.client.get("/api/model-info?model=random_forest", headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(model.call_args.kwargs, {"params": {"model": "random_forest"}})
+
     def test_checkout_rejects_demo_scoring_bad_precision_and_bad_provider_order(self):
         with patch.dict(os.environ, {"PAYMENTS_ENABLED": "true"}), patch("app.main.httpx.post") as provider:
             for body in ({"amount": 19.99, "mode": "fraud-demo"}, {"amount": 19.999, "mode": "normal"}, {"amount": 19.99, "mode": "normal", "currency": "usd"}):

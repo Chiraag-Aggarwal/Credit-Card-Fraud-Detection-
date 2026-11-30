@@ -19,6 +19,8 @@ services:
         value: "1"
       - key: OPENBLAS_NUM_THREADS
         value: "1"
+      - key: PAYMENT_MODEL_ENABLED
+        value: "false"
 
   - type: web
     name: fraud-api

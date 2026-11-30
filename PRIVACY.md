@@ -13,15 +13,19 @@ This document describes the current academic application's behaviour. It does no
 | Historical simulation records | Stored in PostgreSQL with scores, model version and the owning account. These are dataset samples, not actual card charges. |
 | Review decisions | Stored with the related transaction and review audit information. |
 | Batch CSV inputs | Sent to the API and model service for the requested analysis. The batch endpoint does not save these rows as transactions. |
+| Verified payment-scoring inputs | For captured provider payments, the backend can store amount in paise, INR currency, method, provider creation time and internal merchant scope. These private inputs are sent to the separate payment model, not returned in normal transaction responses. |
+| Private payment-model training data | If the maintainer later supplies genuine labelled records, training uses the documented private CSV. Payment IDs reject duplicates and merchant ID binds scope; IDs and outcome labels/times are not classifier input features. Raw CSV data is not included in model bundles or committed to Git. |
 | Language and appearance preferences | Saved locally in that browser. |
 
-Do not upload card numbers, CVVs, bank credentials or personal customer records. The model expects the documented numerical dataset features. It does not need a customer's identity or card details.
+Do not upload card numbers, CVVs, bank credentials or personal customer records. Historical batch analysis expects the documented numerical dataset features. The separate payment pipeline accepts only its documented provider-field allowlist; neither model needs a customer's identity, contact information or raw card details. Raw provider payloads are not persisted as model inputs.
 
 ## Hosting and payments
 
 The frontend, API and model service run on Render; the PostgreSQL database is hosted by Neon. Those providers may keep their own infrastructure and access logs under their policies. The application does not intentionally log submitted passwords or recovery codes.
 
-Payments are disabled. If the payment integration owner enables a provider later, checkout details are entered in that provider's flow. The application stores provider identifiers, amounts and payment state; it must not collect raw card credentials. That integration requires its own review before real-money use.
+Payments default to disabled. If the payment integration owner enables a provider later, checkout details are entered in that provider's flow. The application stores provider identifiers, amounts, payment state and the minimal verified scoring inputs above; it must not collect raw card credentials. The separate payment model remains untrained/unavailable until an appropriate private dataset, evaluation and explicit activation exist. The historical model is not used to invent risk scores for captured payments. The provider integration requires its own review before real-money use.
+
+The scheduled GitHub health check calls public readiness routes and verifies access controls once daily; it uses no account password, login token or database credentials and creates no payment records. It records pass/fail results in GitHub Actions. Notifications depend on the owner's settings. The encrypted local backup tool streams database records into an age-encrypted archive outside the repository; it does not upload backups to GitHub. A decoded archive check does not restore or change the live database. See [free operations](docs/FREE_OPERATIONS.md) for the configuration and verification limits.
 
 ## Access and retention
 

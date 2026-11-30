@@ -28,7 +28,7 @@ This document defines the request and response shapes used by the Fraud Detectio
 | `riskLabel` | `LOW`, `MEDIUM`, `HIGH`, or `UNSCORED` |
 | `isFlagged` | boolean |
 | `scoringStatus` | `scored` or `pending_review` |
-| `scoringReason` | `null`, `model_unavailable`, or `unsupported_payment_features` |
+| `scoringReason` | `null`, `model_unavailable`, `unsupported_payment_features`, or a payment-model reason listed below |
 | `paymentMode` | `null`, `test`, or `live`; provider test payments are explicitly labelled |
 | `modelVersion` | string, such as `xgb-v1` |
 | `reviewDecision` | `null`, `confirmed_fraud`, or `legit` |
@@ -185,6 +185,8 @@ No request body. Returns `204` with no response body after invalidating every se
 ### Transactions
 
 #### `POST /api/predictions/batch` - token required
+
+The optional request field `model` is `xgboost` (default) or `random_forest`. Both use the documented historical PCA features; neither is the separate Razorpay payment model. Unknown model names return `422`. Selecting a model changes only this batch request and its returned model versions, not the simulator or other users' settings.
 
 Scores 1–100 transactions without saving them. Each item must contain exactly `Time`, `V1` through `V28`, and `Amount`, matching the ML model input; all values must be finite and `Amount` must be non-negative. The optional dataset label `Class` must not be sent.
 
@@ -365,6 +367,39 @@ Returns the top five feature impacts for a scored transaction owned by the authe
 
 Each `topFactors` item has `feature` (string), `value` (number), `impact` (number), and `direction` (`increases_risk` or `decreases_risk`). These are model explanations, not proof that a transaction is fraudulent.
 
+Payment-model inputs and the historical PCA inputs are separate. Razorpay transactions do not use the historical explanation service and return `409 NOT_SCORED` from this endpoint even when the payment model produced a score. Do not label a historical explanation as an explanation of a captured payment.
+
+#### `POST /api/transactions/:id/rescore` - token required
+
+No request body. Retry scoring a Razorpay transaction owned by the authenticated account, using only its stored, verified provider inputs. No caller-supplied model features or merchant ID is accepted. The response is the `Transaction` object directly. A previously scored payment returns unchanged without another model request. Review decisions and their reviewer/time are preserved; a person's review continues to determine `isFlagged`.
+
+Missing/foreign transactions return `404 NOT_FOUND`; non-Razorpay rows return `409 PAYMENT_SCORING_UNSUPPORTED`; older payments without verified inputs return `409 PAYMENT_FEATURES_UNAVAILABLE`. An untrained or unavailable model returns `200` with the transaction still `pending_review`, `fraudProbability: null`, and the current `scoringReason`. A successful HTTP response does not mean scoring succeeded. This endpoint allows 10 requests per 15 minutes per client address.
+
+Payment reasons are `payment_model_untrained`, `payment_model_disabled`, `payment_model_invalid`, `payment_model_scope_mismatch`, `payment_model_expired`, `payment_model_unsupported_features`, and `payment_model_unavailable`. Missing or malformed provider fields use `unsupported_payment_features`. None of these states invents a score or substitutes a historical sample.
+
+#### `GET /api/payment-model-info` - token required
+
+Returns the readiness of the separate, merchant-scoped payment model. The server supplies the signed-in user's immutable ID to the ML service; query parameters cannot select another merchant. This endpoint returns a status object even when the model is untrained or unreachable:
+
+```json
+{
+  "status": "untrained",
+  "ready": false,
+  "reason": "payment_model_untrained",
+  "feature_schema": "razorpay-payment-v1",
+  "model_version": null,
+  "threshold": null,
+  "trained_at": null,
+  "metrics": null,
+  "supported_currency": "INR",
+  "supported_methods": []
+}
+```
+
+`status` is `ready`, `untrained`, `disabled`, `invalid`, `scope_mismatch`, `expired`, `unsupported_features`, or `unavailable`; `ready` is true only for `ready`. For a ready artifact, version/time are strings, threshold is a number between 0 and 1, metrics contains its held-out evaluation, methods is an array of supported method names, and reason is null. Non-ready responses hide model/evaluation metadata. Historical model availability and `/api/model-info` do not imply this separate model is trained.
+
+No payment-model artifact ships with fabricated training data. Activation requires labelled genuine live-payment data, validation and a compatible artifact for this merchant. A saved person-review label alone does not automatically retrain or activate the model.
+
 ### Payments
 
 #### `GET /api/payments/status` - token required
@@ -397,11 +432,11 @@ Response (the browser navigates to `url`):
 
 The API creates a Razorpay Order server-side and stores its merchant, amount, currency, and payment mode. `key_id` is the public Razorpay key ID; `session_token` is a short-lived signed checkout token. The client moves the checkout token into tab session storage and removes it from the URL before rendering. Access JWTs and checkout JWTs have separate audiences/purposes; a checkout token cannot sign into the API. Keep the Razorpay secret only on the API server. The API accepts only captured payments after verifying both the Razorpay checkout signature and payment status.
 
-Provider payments do not supply the anonymized PCA model inputs. They are recorded with the real provider amount and IDs, `fraudProbability=null`, `riskLabel="UNSCORED"`, `scoringStatus="pending_review"`, and `scoringReason="unsupported_payment_features"`. No replay row, ground-truth label, or model score is invented for a payment. `paymentMode` is taken from the stored order, not user input. Simulation remains a separate, labelled feature.
+Provider payments do not supply the anonymized PCA model inputs. The captured amount and IDs are saved before a short attempt at the separate payment model. Verified `amount`, `currency`, `method` and `created_at` are stored privately in the versioned `razorpay-payment-v1` feature envelope, scoped to the account owning the stored order. No raw card data, contact information, notes or client-submitted features is forwarded. Without a ready compatible merchant model, the record has `fraudProbability=null`, `riskLabel="UNSCORED"`, `scoringStatus="pending_review"` and the relevant reason above. No replay row, ground-truth label, or model score is invented for a payment. `paymentMode` is taken from the stored order, not user input. Simulation remains separate and labelled.
 
 #### `POST /api/payments/verify` - signed checkout session
 
-Razorpay Checkout sends the following fields to the client handler. The backend verifies the signed session, payment signature, order ownership, amount, currency, and captured status before recording an unscored transaction for manual review.
+Razorpay Checkout sends the following fields to the client handler. The backend verifies the signed session, payment signature, order ownership, amount, currency, and captured status before recording the transaction and attempting compatible payment scoring. Scoring failure does not erase the captured payment or mark it failed. The response example below illustrates an untrained payment model.
 
 Request:
 
@@ -428,7 +463,7 @@ Response:
     "riskLabel": "UNSCORED",
     "isFlagged": true,
     "scoringStatus": "pending_review",
-    "scoringReason": "unsupported_payment_features",
+    "scoringReason": "payment_model_untrained",
     "paymentMode": "test",
     "modelVersion": "",
     "reviewDecision": null,
@@ -440,11 +475,13 @@ Response:
 
 #### `POST /api/webhooks/razorpay` - Razorpay webhook
 
-Configure the Razorpay webhook to send `payment.captured` events to this path. The API validates `X-Razorpay-Signature` against the exact body. PostgreSQL stores event ID/digest, payment ID and completion status; payment IDs are unique. Duplicate events return success after durable completion. An event whose order is missing or mismatched returns a retryable `503`, never a false acknowledgement. Monitor pending receipts and reconcile against the provider if retries expire. Other event types are acknowledged but refunds/disputes are not automatically processed. Webhooks do not wait for an ML call.
+Configure the Razorpay webhook to send `payment.captured` events to this path. The API validates `X-Razorpay-Signature` against the exact body. PostgreSQL stores event ID/digest, payment ID and completion status; payment IDs are unique. Duplicate events return success after durable completion. An event whose order is missing or mismatched returns a retryable `503`, never a false acknowledgement. Monitor pending receipts and reconcile against the provider if retries expire. Other event types are acknowledged but refunds/disputes are not automatically processed. The shared capture path makes at most one payment-model request with a two-second timeout and no retries. The captured payment is saved first; an unavailable or untrained model leaves it pending manual review.
 
 ### Model information and alerts
 
 #### `GET /api/model-info` - token required
+
+Optional query parameter `model=xgboost|random_forest` selects the historical model; omission defaults to XGBoost. The response shape below is the same for either model and contains that model's own measured metrics. An unknown selection returns `422`; an unavailable selected artifact returns `503 ML_UNAVAILABLE` without silently using another model.
 
 ```json
 {

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, FiniteFloat, field_validator
 
 
@@ -110,6 +112,7 @@ class TransactionFeatures(StrictModel):
 
 class BatchInput(StrictModel):
     transactions: list[TransactionFeatures] = Field(min_length=1, max_length=100)
+    model: Literal["xgboost", "random_forest"] = "xgboost"
 
 
 class CheckoutInput(StrictModel):

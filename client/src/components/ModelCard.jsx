@@ -24,7 +24,7 @@ function MatrixGrid({ matrix }) {
   </div>
 }
 
-export default function ModelCard() {
+export default function ModelCard({ modelChoice = 'xgboost' }) {
   const { t, locale, language } = usePreferences()
   const [model, setModel] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -36,7 +36,7 @@ export default function ModelCard() {
     setLoading(true)
     setError(null)
     try {
-      const { data } = await apiClient.get('/api/model-info', { signal: request.signal })
+      const { data } = await apiClient.get('/api/model-info', { params: { model: modelChoice }, signal: request.signal })
       if (request.isCurrent()) setModel(data)
     } catch (requestError) {
       if (request.isCurrent()) setError(requestError)
@@ -44,14 +44,14 @@ export default function ModelCard() {
       if (request.isCurrent()) setLoading(false)
       request.finish()
     }
-  }, [requests])
+  }, [requests, modelChoice])
   useEffect(() => { void loadModel() }, [loadModel])
-  if (loading) return <section aria-busy="true" className="ui-card p-5"><h2 className="text-lg font-bold">{t('Model performance', 'मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-2 text-sm" role="status">{t('Connecting to the trained model. The first request after inactivity can take about a minute.', 'प्रशिक्षित मॉडल से जुड़ रहे हैं। कुछ समय बाद की पहली रिक्वेस्ट में करीब एक मिनट लग सकता है।')}</p><div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">{metricLabels.map(([label]) => <div className="skeleton-block h-16" key={label} />)}</div></section>
-  if (error || !model) return <section className="ui-card p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-bold">{t('Model performance', 'मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-1 text-sm" role="alert">{getApiErrorMessage(error, t('Could not load model information.', 'मॉडल की जानकारी नहीं मिल सकी।'), language)}</p></div><button className="ui-button" onClick={loadModel} type="button">{t('Retry', 'फिर कोशिश करें')}</button></div></section>
+  if (loading) return <section aria-busy="true" className="ui-card p-5"><h2 className="text-lg font-bold">{t('Dataset model performance', 'डेटासेट मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-2 text-sm" role="status">{t('Connecting to the trained model. The first request after inactivity can take about a minute.', 'प्रशिक्षित मॉडल से जुड़ रहे हैं। कुछ समय बाद की पहली रिक्वेस्ट में करीब एक मिनट लग सकता है।')}</p><div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">{metricLabels.map(([label]) => <div className="skeleton-block h-16" key={label} />)}</div></section>
+  if (error || !model) return <section className="ui-card p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-bold">{t('Dataset model performance', 'डेटासेट मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-1 text-sm" role="alert">{getApiErrorMessage(error, t('Could not load model information.', 'मॉडल की जानकारी नहीं मिल सकी।'), language)}</p></div><button className="ui-button" onClick={loadModel} type="button">{t('Retry', 'फिर कोशिश करें')}</button></div></section>
   const metrics = model.metrics || {}
   const mock = String(model.model_version).toLowerCase().startsWith('mock')
   return <section className="ui-card p-5 sm:p-6">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-bold">{t('Model performance', 'मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-1 text-xs">{mock ? t('Demo placeholder metrics — no trained model is running', 'डेमो के नमूना मेट्रिक्स — प्रशिक्षित मॉडल नहीं चल रहा है') : t('Held-out test results and decision threshold', 'अलग रखे टेस्ट डेटा के परिणाम और निर्णय सीमा')}</p></div><span className="status-badge">{model.model_version}</span></div>
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-bold">{t('Dataset model performance', 'डेटासेट मॉडल का प्रदर्शन')}</h2><p className="text-muted mt-1 text-xs">{mock ? t('Demo placeholder metrics — no trained model is running', 'डेमो के नमूना मेट्रिक्स — प्रशिक्षित मॉडल नहीं चल रहा है') : t('Held-out test results and decision threshold', 'अलग रखे टेस्ट डेटा के परिणाम और निर्णय सीमा')}</p></div><span className="status-badge">{model.model_version}</span></div>
     <div className="mt-5 grid min-w-0 gap-6 xl:grid-cols-[1.5fr_1fr]">
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <div className="metric-tile rounded-2xl p-4" style={{ background: 'var(--accent-soft)' }}><dt className="text-muted text-xs">{t('Threshold', 'निर्णय सीमा')}</dt><dd className="mt-2 text-2xl font-bold">{formatProbability(model.threshold, locale)}</dd></div>

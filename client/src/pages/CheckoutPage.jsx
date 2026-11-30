@@ -5,6 +5,8 @@ import Icon from '../components/Icon'
 import QuickPreferences from '../components/QuickPreferences'
 import { usePreferences } from '../context/PreferencesContext'
 import { checkoutSessions } from '../utils/checkoutSession'
+import { hasPaymentScore } from '../utils/paymentModel'
+import { formatProbability, scoringReasonText } from '../utils/transactionDisplay'
 
 const CHECKOUT_SCRIPT = 'https://checkout.razorpay.com/v1/checkout.js'
 
@@ -41,6 +43,7 @@ export default function CheckoutPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [paid, setPaid] = useState(false)
+  const [transaction, setTransaction] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const orderId = params.get('order_id')
   const session = useMemo(() => checkoutSessions.read(orderId), [orderId])
@@ -79,14 +82,14 @@ export default function CheckoutPage() {
         theme: { color: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#7c3aed' },
         handler: async (response) => {
           try {
-            await apiClient.post('/api/payments/verify', {
+            const { data } = await apiClient.post('/api/payments/verify', {
               sessionToken,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_order_id: response.razorpay_order_id,
               razorpay_signature: response.razorpay_signature,
             })
             checkoutSessions.clear(orderId)
-            if (mounted.current) setPaid(true)
+            if (mounted.current) { setTransaction(data.transaction); setPaid(true) }
           } catch (verificationError) {
             if (mounted.current) setError({ kind: 'verification', cause: verificationError })
           } finally {
@@ -134,7 +137,9 @@ export default function CheckoutPage() {
         <h1 className="mt-2 text-3xl font-bold">{paid ? isLive ? t('Payment confirmed', 'भुगतान की पुष्टि हो गई') : t('Test payment confirmed', 'टेस्ट भुगतान की पुष्टि हो गई') : isLive ? t('Complete payment', 'भुगतान पूरा करें') : mode === 'test' ? t('Complete test payment', 'टेस्ट भुगतान पूरा करें') : t('Payment checkout', 'भुगतान चेकआउट')}</h1>
         {paid ? (
           <div aria-live="polite" className="mt-4 space-y-5" role="status">
-            <p className="text-muted text-sm leading-relaxed">{t('Razorpay confirmed the payment. It is saved for manual review because this payment does not include the information required by the fraud model.', 'Razorpay ने भुगतान की पुष्टि कर दी। इसमें धोखाधड़ी मॉडल के लिए ज़रूरी जानकारी नहीं है, इसलिए इसे मैन्युअल समीक्षा के लिए सहेजा गया है।')}</p>
+            <p className="text-muted text-sm leading-relaxed">{t('Razorpay confirmed the payment and it has been saved.', 'Razorpay ने भुगतान की पुष्टि कर दी और इसे सहेज लिया गया है।')}</p>
+            <p className="text-sm">{hasPaymentScore(transaction) ? t('Model probability: ', 'मॉडल की संभावना: ') + formatProbability(transaction.fraudProbability, locale) : scoringReasonText(transaction || { scoringStatus: 'pending_review' }, t)}</p>
+            {hasPaymentScore(transaction) && <p className="text-muted text-xs">{t('This estimate is not a confirmed fraud decision and does not reverse the payment.', 'यह अनुमान धोखाधड़ी की पुष्टि नहीं है और इससे भुगतान वापस नहीं होता।')}</p>}
             <Link className="ui-button ui-button-primary w-full" to="/">{t('Return to dashboard', 'डैशबोर्ड पर वापस जाएँ')}<Icon name="arrow" size={18} /></Link>
           </div>
         ) : (

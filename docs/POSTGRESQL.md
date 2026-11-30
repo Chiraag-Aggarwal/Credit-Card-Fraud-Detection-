@@ -101,6 +101,8 @@ according to your retention policy; the importer does not remove it.
 
 ## Backups and restore drills
 
+The repository now includes `scripts/backup_postgresql.py` for streaming custom-format dumps directly into age encryption and validating the entire encrypted archive without touching a database. See [the free operations guide](FREE_OPERATIONS.md#encrypted-local-database-backups) for protected configuration and commands. Archive validation and the automated unit tests are not claims of a fresh production backup or a full restore drill; record actual runs separately below.
+
 ### Published database recovery record — 27 November 2026
 
 The Neon production branch was checked in the hosting console and has a **six-hour point-in-time recovery window**. A manual snapshot named `production at 2026-11-27 08:57:11 UTC (manual)` was created at **14:27 IST on 27 November 2026**. The console showed no expiry for that snapshot.

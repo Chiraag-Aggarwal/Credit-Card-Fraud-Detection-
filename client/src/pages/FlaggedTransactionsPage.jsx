@@ -7,6 +7,7 @@ import TransactionExplanationCard from '../components/TransactionExplanationCard
 import { usePreferences } from '../context/PreferencesContext'
 import useRequestScope from '../hooks/useRequestScope'
 import { dateFilterBoundary } from '../utils/dateFilters'
+import { scoringReasonText } from '../utils/transactionDisplay'
 
 const PAGE_SIZE = 20
 const emptyFilters = { riskLabel: '', from: '', to: '' }
@@ -29,6 +30,8 @@ export default function FlaggedTransactionsPage() {
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
   const [reviewingId, setReviewingId] = useState('')
+  const [rescoringId, setRescoringId] = useState('')
+  const [scoringNotice, setScoringNotice] = useState(null)
   const [explainingId, setExplainingId] = useState('')
   const [explanation, setExplanation] = useState(null)
   const [explanationError, setExplanationError] = useState('')
@@ -112,6 +115,7 @@ export default function FlaggedTransactionsPage() {
     setExplanation(null)
     setExplanationError(null)
     setActionError(null)
+    setScoringNotice(null)
     setReviewingId(id)
     setItems((existing) => existing.map((transaction) => transaction.id === id ? { ...transaction, reviewDecision: decision } : transaction))
     try {
@@ -138,6 +142,32 @@ export default function FlaggedTransactionsPage() {
       setActionError(requestError)
     } finally {
       if (request.isCurrent()) setReviewingId('')
+      request.finish()
+    }
+  }
+
+  async function rescoreTransaction(id) {
+    if (reviews.isPending()) return
+    const request = reviews.begin()
+    if (!request) return
+    explanations.cancel()
+    setExplainingId('')
+    setExplanation(null)
+    setExplanationError(null)
+    setActionError(null)
+    setScoringNotice(null)
+    setReviewingId(id)
+    setRescoringId(id)
+    try {
+      const { data } = await apiClient.post('/api/transactions/' + encodeURIComponent(id) + '/rescore', undefined, { signal: request.signal })
+      if (!request.isCurrent()) return
+      setScoringNotice(data)
+      if (!data.isFlagged && items.length === 1 && page > 1) setPage((current) => current - 1)
+      else await loadTransactions()
+    } catch (requestError) {
+      if (request.isCurrent()) setActionError(requestError)
+    } finally {
+      if (request.isCurrent()) { setReviewingId(''); setRescoringId('') }
       request.finish()
     }
   }
@@ -183,10 +213,11 @@ export default function FlaggedTransactionsPage() {
       {!loading && pendingOnPage > 0 && <p className="notice notice-warning text-sm"><strong>{pendingOnPage} {t('on this page need manual review.', 'लेन-देन की इस पेज पर मैन्युअल समीक्षा ज़रूरी है।')}</strong>{' '}{t('These transactions have no model score. Check each scoring status for the reason.', 'इन लेन-देन का मॉडल स्कोर नहीं है। कारण जानने के लिए हर लेन-देन की स्कोर स्थिति देखें।')}</p>}
       <FlaggedFilterBar disabled={Boolean(reviewingId)} filters={filters} onApply={applyFilters} onChange={updateFilter} onClear={clearFilters} />
       {filterError && <p className="notice notice-warning text-sm" role="alert">{t('The end date must be on or after the start date.', 'अंतिम तिथि आरंभ तिथि से पहले नहीं हो सकती।')}</p>}
-      {actionError && <p aria-live="polite" className="notice notice-error text-sm" role="alert">{getApiErrorMessage(actionError, t('Could not save this review decision.', 'समीक्षा का निर्णय सहेजा नहीं जा सका।'), language)}</p>}
+      {actionError && <p aria-live="polite" className="notice notice-error text-sm" role="alert">{getApiErrorMessage(actionError, t('Could not complete this transaction action.', 'लेन-देन की कार्रवाई पूरी नहीं हो सकी।'), language)}</p>}
+      {scoringNotice && <p aria-live="polite" className="notice notice-warning text-sm" role="status">{scoringNotice.scoringStatus === 'scored' ? t('Payment AI score saved. Any existing review decision has been preserved.', 'भुगतान AI स्कोर सहेज लिया गया। पहले का समीक्षा निर्णय सुरक्षित है।') : scoringReasonText(scoringNotice, t)}</p>}
       {loading ? <LoadingRows /> : error ? <section className="ui-card px-6 py-12 text-center" role="alert"><h2 className="text-lg font-bold">{t('Could not load flagged transactions', 'चिह्नित लेन-देन लोड नहीं हो सके')}</h2><p className="text-muted mt-2 text-sm">{getApiErrorMessage(error, t('Could not load flagged transactions.', 'चिह्नित लेन-देन लोड नहीं हो सके।'), language)}</p><button className="ui-button ui-button-primary mt-5" onClick={loadTransactions} type="button">{t('Retry', 'फिर कोशिश करें')}</button></section> : <>
         <div className="text-muted flex flex-wrap items-center justify-between gap-2 text-sm"><p>{t('Showing', 'दिखा रहे हैं')} {firstResult}–{lastResult} {t('of', '/')} {total}</p><p>{limit} {t('per page', 'प्रति पेज')}</p></div>
-        <FlaggedTransactionsTable items={items} onReview={reviewTransaction} onExplain={explainTransaction} reviewingId={reviewingId} explainingId={explainingId} />
+        <FlaggedTransactionsTable items={items} onReview={reviewTransaction} onExplain={explainTransaction} onRescore={rescoreTransaction} reviewingId={reviewingId} explainingId={explainingId} rescoringId={rescoringId} />
         {explanationError && <p aria-live="polite" className="notice notice-error text-sm" role="alert">{getApiErrorMessage(explanationError, t('Could not load the model explanation.', 'मॉडल का स्पष्टीकरण लोड नहीं हो सका।'), language)}</p>}
         {explanation && <TransactionExplanationCard explanation={explanation} />}
         <nav aria-label={t('Flagged transaction pages', 'चिह्नित लेन-देन के पेज')} className="flex flex-wrap items-center justify-between gap-3">

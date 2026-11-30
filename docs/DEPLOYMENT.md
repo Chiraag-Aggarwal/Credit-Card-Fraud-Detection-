@@ -87,4 +87,4 @@ Render's free web services sleep after inactivity, have resource limits, and can
 
 Keep database backups and rehearse restores using [POSTGRESQL.md](POSTGRESQL.md#backups-and-restore-drills). Review service errors and payment reconciliation after deployments. Rotate shared ML keys on both services together, and expect changing `JWT_SECRET` to sign users out. Keep test and live payment credentials and data distinct.
 
-The manual **Check published website** GitHub workflow is a troubleshooting tool, not continuous monitoring. It is not scheduled and does not create an availability guarantee. Configure any future uptime alerts deliberately, and record the responsible owner and notification destination.
+The **Check published website** GitHub workflow runs daily at 07:17 UTC (12:47 India time) and can also be started manually. It is a bounded readiness check, not continuous monitoring or a keep-alive loop. Configure the owner's GitHub Actions notifications and verify delivery before relying on alerts. [Free operations and encrypted backups](FREE_OPERATIONS.md) explains the checks, backup commands and remaining hosting limits.

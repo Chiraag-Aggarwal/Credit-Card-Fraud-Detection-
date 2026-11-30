@@ -3,6 +3,7 @@ import apiClient, { getApiErrorMessage } from '../api/client'
 import Icon from '../components/Icon'
 import ModelCard from '../components/ModelCard'
 import { usePreferences } from '../context/PreferencesContext'
+import useRequestScope from '../hooks/useRequestScope'
 
 const FEATURE_COLUMNS = ['Time', ...Array.from({ length: 28 }, (_, index) => 'V' + (index + 1)), 'Amount']
 const MAX_ROWS = 100
@@ -78,22 +79,30 @@ export default function BatchAnalyzerPage() {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
   const [modelVersion, setModelVersion] = useState('')
+  const [modelChoice, setModelChoice] = useState('xgboost')
+  const requests = useRequestScope()
   const isMockMode = import.meta.env.VITE_USE_MOCK === 'true'
 
   async function analyze(event) {
     event.preventDefault()
+    if (requests.isPending()) return
+    const request = requests.begin()
+    if (!request) return
     setError(null)
     setItems([])
     setLoading(true)
     try {
       const transactions = await readFeatureRows(file)
-      const { data } = await apiClient.post('/api/predictions/batch', { transactions })
+      if (!request.isCurrent()) return
+      const { data } = await apiClient.post('/api/predictions/batch', { transactions, model: modelChoice }, { signal: request.signal })
+      if (!request.isCurrent()) return
       setItems(data.items)
       setModelVersion(data.items[0]?.modelVersion || '')
     } catch (requestError) {
-      setError(requestError)
+      if (request.isCurrent()) setError(requestError)
     } finally {
-      setLoading(false)
+      if (request.isCurrent()) setLoading(false)
+      request.finish()
     }
   }
 
@@ -140,13 +149,21 @@ export default function BatchAnalyzerPage() {
             <p className="text-muted max-w-full break-all text-xs">{file ? file.name : t('No file selected', 'कोई फ़ाइल नहीं चुनी गई')}</p>
           </div>
           <p className="text-muted mt-3 text-xs leading-relaxed" id="csv-guidance">{t('Results are temporary. This does not add transactions to your payment history.', 'नतीजे अस्थायी हैं। इससे आपके भुगतान इतिहास में लेन-देन नहीं जुड़ते।')}</p>
+          <div className="mt-5">
+            <label className="mb-2 block text-sm font-semibold" htmlFor="batch-model">{t('Dataset model', 'डेटासेट मॉडल')}</label>
+            <select className="field-input w-full" id="batch-model" disabled={loading || isMockMode} value={modelChoice} onChange={(event) => { setModelChoice(event.target.value); setItems([]); setModelVersion(''); setError(null) }}>
+              <option value="xgboost">XGBoost</option>
+              <option value="random_forest">Random Forest</option>
+            </select>
+            <p className="text-muted mt-2 text-xs">{t('Both models use the same historical dataset columns. Run the same CSV with each to compare predictions. Payment AI is a separate model.', 'दोनों मॉडल पुराने डेटासेट के एक जैसे कॉलम उपयोग करते हैं। अनुमान की तुलना के लिए उसी CSV को दोनों से जाँचें। भुगतान AI अलग मॉडल है।')}</p>
+          </div>
           {isMockMode && <p className="status-notice mt-4 text-sm" role="status">{t('Mock mode: these scores are examples, not predictions from the trained model.', 'मॉक मोड: ये स्कोर केवल उदाहरण हैं, प्रशिक्षित मॉडल के अनुमान नहीं।')}</p>}
           {errorMessage && <p className="status-error mt-4 text-sm" role="alert">{errorMessage}</p>}
           <button className="ui-button ui-button-primary mt-5 w-full sm:w-auto" disabled={loading || !file} type="submit">
             <Icon name="layers" size={18} />{loading ? t('Scoring transactions…', 'लेन-देन का स्कोर बन रहा है…') : t('Analyse CSV sample', 'CSV का विश्लेषण करें')}
           </button>
         </form>
-        <ModelCard />
+        <ModelCard modelChoice={modelChoice} />
       </div>
 
       <section aria-labelledby="batch-results-title" className="ui-card min-w-0 overflow-hidden">

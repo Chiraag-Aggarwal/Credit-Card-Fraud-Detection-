@@ -14,6 +14,7 @@ import threading
 import time
 from urllib.parse import urlencode
 import uuid
+from typing import Literal
 
 import httpx
 import jwt
@@ -45,6 +46,7 @@ from app.security import (
 from app.config import validate_settings
 from app.middleware import BodySizeLimit
 from app.ml_client import request_model
+from app.payment_scoring import FEATURE_SCHEMA, provider_features, payment_prediction, payment_model_info, pending as pending_payment
 from app.storage import Repository, DuplicateRecordError
 
 
@@ -84,8 +86,8 @@ def serialize_transaction(item: dict) -> dict:
     }
 
 
-def ml_call(method: str, path: str, payload=None):
-    return request_model(method, path, payload)
+def ml_call(method: str, path: str, payload=None, *, params: dict | None = None):
+    return request_model(method, path, payload, params=params)
 
 
 def score_transaction(features: dict) -> dict:
@@ -196,10 +198,12 @@ def resolve_captured_payment(request: Request, payment: dict, event_id: str | No
     existing = request.app.state.db.get_transaction_by_payment(payment_id)
     if existing:
         return existing if existing.get("razorpayOrderId") == order_id else None
-    # Provider metadata cannot supply the historical dataset's anonymous PCA
-    # features. Never attach another cardholder's sample score to this payment.
-    return save_scored_transaction(request, {
+    # Provider features never enter the historical PCA model. Persist the captured
+    # payment before bounded inference so an unavailable model cannot lose money records.
+    features = provider_features(payment, checkout["merchantId"])
+    record = {
         "features": None,
+        "paymentFeatures": {"schema": FEATURE_SCHEMA, "values": features} if features else None,
         "displayAmount": amount / 100,
         "currency": currency,
         "source": "razorpay",
@@ -208,7 +212,19 @@ def resolve_captured_payment(request: Request, payment: dict, event_id: str | No
         "razorpayOrderId": order_id,
         "razorpayPaymentId": payment_id,
         "razorpayEventId": event_id,
-    })
+        "createdAt": datetime.now(timezone.utc),
+        **pending_payment("payment_model_unavailable" if features else "unsupported_payment_features"),
+    }
+    try:
+        saved = request.app.state.db.create_transaction(record)
+    except DuplicateRecordError:
+        # Concurrent callback/webhook retries share the durable provider ID.
+        existing = request.app.state.db.get_transaction_by_payment(payment_id)
+        return existing if existing and existing.get("razorpayOrderId") == order_id else None
+    if features:
+        prediction = payment_prediction(features)
+        saved = request.app.state.db.apply_payment_prediction(saved["_id"], checkout["merchantId"], prediction)
+    return saved
 
 
 @asynccontextmanager
@@ -273,6 +289,8 @@ async def security_headers(request: Request, call_next):
             limits.append(("account-security", 10, 15 * 60))
         if request.url.path == "/api/transactions/simulate":
             limits.append(("simulate", 10, 15 * 60))
+        if request.url.path.startswith("/api/transactions/") and request.url.path.endswith("/rescore"):
+            limits.append(("payment-rescore", 10, 15 * 60))
         if request.url.path == "/api/predictions/batch":
             limits.append(("batch", 20, 15 * 60))
         if request.url.path == "/api/payments/checkout-session":
@@ -443,7 +461,7 @@ def logout_all(request: Request, user: dict = Depends(current_user)):
 @app.post("/api/predictions/batch")
 def batch_predictions(body: BatchInput, _user: dict = Depends(current_user)):
     try:
-        results = ml_call("POST", "/predict/batch", [row.model_dump() for row in body.transactions])
+        results = ml_call("POST", "/predict/batch", [row.model_dump() for row in body.transactions], params={"model": body.model})
         if not isinstance(results, list) or len(results) != len(body.transactions):
             raise RuntimeError("ML response did not match the submitted batch.")
         items = []
@@ -538,6 +556,29 @@ def review(transaction_id: str, body: ReviewInput, request: Request, user: dict 
     return serialize_transaction(updated)
 
 
+@app.post("/api/transactions/{transaction_id}/rescore")
+def rescore_payment(transaction_id: str, request: Request, user: dict = Depends(current_user)):
+    item = request.app.state.db.get_transaction(transaction_id, user["_id"])
+    if not item:
+        fail(404, "Transaction was not found.", "NOT_FOUND")
+    if item["source"] != "razorpay":
+        fail(409, "Payment scoring is available for Razorpay transactions only.", "PAYMENT_SCORING_UNSUPPORTED")
+    if item["scoringStatus"] == "scored":
+        return serialize_transaction(item)
+    saved_features = item.get("paymentFeatures")
+    stored = saved_features.get("values") if isinstance(saved_features, dict) and saved_features.get("schema") == FEATURE_SCHEMA else None
+    # Revalidate persisted inputs; the merchant scope always comes from this
+    # authenticated account, never from request JSON or a caller-supplied ID.
+    features = provider_features({"amount": stored.get("amount_minor"), "currency": stored.get("currency"),
+        "method": stored.get("method"), "created_at": stored.get("created_at")}, user["_id"]) if isinstance(stored, dict) else None
+    if features is None or features != stored:
+        fail(409, "This transaction has no verified payment features to score.", "PAYMENT_FEATURES_UNAVAILABLE")
+    updated = request.app.state.db.apply_payment_prediction(transaction_id, user["_id"], payment_prediction(features))
+    if updated is None:
+        fail(404, "Transaction was not found.", "NOT_FOUND")
+    return serialize_transaction(updated)
+
+
 @app.get("/api/transactions/{transaction_id}/explanation")
 def explanation(transaction_id: str, request: Request, user: dict = Depends(current_user)):
     item = request.app.state.db.get_transaction(transaction_id, user["_id"])
@@ -561,11 +602,17 @@ def explanation(transaction_id: str, request: Request, user: dict = Depends(curr
 
 
 @app.get("/api/model-info")
-def model_info(_user: dict = Depends(current_user)):
+def model_info(model: Literal["xgboost", "random_forest"] = Query("xgboost"), _user: dict = Depends(current_user)):
     try:
-        return ml_call("GET", "/model-info")
+        return ml_call("GET", "/model-info", params={"model": model})
     except Exception:
         fail(503, "The fraud scoring service is unavailable.", "ML_UNAVAILABLE")
+
+
+@app.get("/api/payment-model-info")
+def provider_model_info(user: dict = Depends(current_user)):
+    # The caller cannot ask for another merchant's artifact or training results.
+    return payment_model_info(user["_id"])
 
 
 @app.get("/api/alerts/unread-count")

@@ -564,6 +564,12 @@ export default async function mockApiAdapter(config) {
       return simulateTransactions(config, body)
     }
 
+    const rescoreMatch = pathname.match(/^\/api\/transactions\/([^/]+)\/rescore$/)
+    if (method === 'post' && rescoreMatch) {
+      requireUser(config)
+      rejectRequest(config, 409, 'Mock mode cannot score actual payments.', 'PAYMENT_SCORING_UNSUPPORTED')
+    }
+
     const reviewMatch = pathname.match(/^\/api\/transactions\/([^/]+)\/review$/)
     if (method === 'patch' && reviewMatch) {
       requireUser(config)
@@ -578,6 +584,11 @@ export default async function mockApiAdapter(config) {
     if (method === 'post' && pathname === '/api/payments/checkout-session') {
       requireUser(config)
       return checkoutSession(config, body)
+    }
+
+    if (method === 'get' && pathname === '/api/payment-model-info') {
+      requireUser(config)
+      return makeResponse(config, 200, { status: 'untrained', ready: false, reason: 'payment_model_untrained', feature_schema: 'razorpay-payment-v1', model_version: null, threshold: null, trained_at: null, metrics: null, supported_currency: 'INR', supported_methods: [] })
     }
 
     if (method === 'get' && pathname === '/api/model-info') {

@@ -47,26 +47,26 @@ def _read_json(path: Path) -> dict[str, Any]:
     return content
 
 
-def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
+def _load_model_bundle(model_path: Path, threshold_path: Path, metrics_path: Path) -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
     """Load the model and its metadata once as the API starts."""
-    if not MODEL_PATH.is_file():
-        raise FileNotFoundError(f"Required model artifact is missing: {MODEL_PATH}")
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Required model artifact is missing: {model_path}")
     try:
         # Serialized estimators are not portable across arbitrary sklearn releases.
         # Fail at startup instead of silently serving predictions after a mismatch.
         with warnings.catch_warnings():
             warnings.simplefilter("error", InconsistentVersionWarning)
-            model = joblib.load(MODEL_PATH)
+            model = joblib.load(model_path)
     except Exception as error:
-        raise RuntimeError(f"Could not load model artifact {MODEL_PATH}: {error}") from error
+        raise RuntimeError(f"Could not load model artifact {model_path}: {error}") from error
 
-    threshold_data = _read_json(THRESHOLD_PATH)
-    metrics = _read_json(METRICS_PATH)
+    threshold_data = _read_json(threshold_path)
+    metrics = _read_json(metrics_path)
     threshold = threshold_data.get("threshold")
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-        raise RuntimeError(f"Artifact {THRESHOLD_PATH} must contain a numeric threshold.")
+        raise RuntimeError(f"Artifact {threshold_path} must contain a numeric threshold.")
     if not 0 <= threshold <= 1:
-        raise RuntimeError(f"Artifact threshold must be between 0 and 1: {THRESHOLD_PATH}")
+        raise RuntimeError(f"Artifact threshold must be between 0 and 1: {threshold_path}")
     min_precision = threshold_data.get("min_precision")
     if (
         isinstance(min_precision, bool)
@@ -74,14 +74,14 @@ def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, A
         or not 0 <= min_precision <= 1
     ):
         raise RuntimeError(
-            f"Artifact {THRESHOLD_PATH} must contain a numeric min_precision "
+            f"Artifact {threshold_path} must contain a numeric min_precision "
             "between 0 and 1."
         )
 
     model_version = metrics.get("model_version")
     if not isinstance(model_version, str) or not model_version.strip():
         raise RuntimeError(
-            f"Artifact {METRICS_PATH} must contain a non-empty model_version."
+            f"Artifact {metrics_path} must contain a non-empty model_version."
         )
     required_metrics = (
         "trained_at",
@@ -95,7 +95,7 @@ def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, A
     missing_metrics = [name for name in required_metrics if name not in metrics]
     if missing_metrics:
         raise RuntimeError(
-            f"Artifact {METRICS_PATH} is missing required fields: "
+            f"Artifact {metrics_path} is missing required fields: "
             f"{', '.join(missing_metrics)}"
         )
     try:
@@ -115,3 +115,30 @@ def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, A
     except Exception as error:
         raise RuntimeError("Loaded model failed its prediction readiness check.") from error
     return model, float(threshold), metrics, model_version, threshold_data
+
+
+def load_model_artifacts() -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
+    """Load the default model; existing routes retain the published XGBoost."""
+    return _load_model_bundle(MODEL_PATH, THRESHOLD_PATH, METRICS_PATH)
+
+
+def load_alternative_model_artifacts(model_name: str) -> tuple[Any, float, dict[str, Any], str, dict[str, Any]]:
+    """Load only a named, committed, checksum-verified alternative artifact."""
+    if model_name != "random_forest":
+        raise ValueError("Unsupported alternative model.")
+    import hashlib
+    import sklearn
+
+    directory = ARTIFACTS_DIR / "random_forest"
+    model_path = directory / "model.joblib"
+    provenance = _read_json(directory / "provenance.json")
+    if provenance.get("features") != FEATURE_COLUMNS:
+        raise RuntimeError("Alternative model feature schema does not match.")
+    if provenance.get("scikit_learn_version") != sklearn.__version__:
+        raise RuntimeError("Alternative model runtime version does not match.")
+    if not model_path.is_file() or hashlib.sha256(model_path.read_bytes()).hexdigest() != provenance.get("model_sha256"):
+        raise RuntimeError("Alternative model checksum does not match.")
+    result = _load_model_bundle(model_path, directory / "threshold.json", directory / "metrics.json")
+    if result[3] != "random-forest-v1":
+        raise RuntimeError("Alternative model version does not match.")
+    return result

@@ -1,17 +1,21 @@
 import hmac
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 
-from app.model_loader import FEATURE_COLUMNS, load_model_artifacts, predict_probabilities
+from app.model_loader import FEATURE_COLUMNS, load_model_artifacts, load_alternative_model_artifacts, predict_probabilities
+from app.payment_features import PaymentFeatures
+from app.payment_model import load_payment_model
 from app.schemas import (
     ExplanationResponse,
     FeatureImpact,
@@ -36,6 +40,9 @@ async def lifespan(application: FastAPI):
     application.state.metrics = metrics
     application.state.model_version = model_version
     application.state.threshold_settings = threshold_settings
+    application.state.alternative_models = {}
+    application.state.alternative_model_lock = threading.Lock()
+    application.state.payment_model = load_payment_model()
     application.state.ready = True
     logger.info("Loaded fraud model version %s", model_version)
     try:
@@ -211,12 +218,11 @@ async def health(request: Request) -> dict[str, str | bool]:
     response_model=ModelInfoResponse,
     dependencies=[Depends(verify_api_key)],
 )
-async def model_info(request: Request) -> ModelInfoResponse:
-    metrics = request.app.state.metrics
-    threshold_settings = request.app.state.threshold_settings
+async def model_info(request: Request, model: Literal["xgboost", "random_forest"] = Query(default="xgboost")) -> ModelInfoResponse:
+    _, threshold, metrics, model_version, threshold_settings = await historical_model(request, model)
     return ModelInfoResponse(
-        model_version=request.app.state.model_version,
-        threshold=request.app.state.threshold,
+        model_version=model_version,
+        threshold=threshold,
         min_precision=threshold_settings["min_precision"],
         trained_at=metrics["trained_at"],
         metrics={
@@ -268,5 +274,49 @@ async def predict_batch(
         Field(min_length=1, max_length=MAX_BATCH_SIZE),
     ],
     request: Request,
+    model: Literal["xgboost", "random_forest"] = Query(default="xgboost"),
 ) -> list[PredictionResponse]:
-    return [make_prediction(transaction, request) for transaction in transactions]
+    estimator, threshold, _, version, _ = await historical_model(request, model)
+    rows = pd.DataFrame([transaction.model_dump() for transaction in transactions], columns=FEATURE_COLUMNS)
+    try:
+        # One vectorized call avoids rebuilding a frame and invoking 128 trees
+        # separately for every row. Keep CPU work off the async request loop.
+        probabilities = await run_in_threadpool(predict_probabilities, estimator, rows)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The model could not produce valid predictions.") from None
+    return [PredictionResponse(
+        fraud_probability=float(probability), threshold=threshold, model_version=version,
+        risk_label="HIGH" if probability >= threshold else "MEDIUM" if probability >= threshold / 2 else "LOW",
+        is_fraud=bool(probability >= threshold),
+    ) for probability in probabilities]
+
+
+async def historical_model(request: Request, name: str):
+    if not getattr(request.app.state, "ready", False):
+        raise HTTPException(status_code=503, detail="The model is not ready.")
+    state = request.app.state
+    if name == "xgboost":
+        return state.model, state.threshold, state.metrics, state.model_version, state.threshold_settings
+
+    def load_once():
+        # RF is optional and loaded lazily; default XGBoost startup stays small.
+        with state.alternative_model_lock:
+            if name not in state.alternative_models:
+                state.alternative_models[name] = load_alternative_model_artifacts(name)
+            return state.alternative_models[name]
+    try:
+        return await run_in_threadpool(load_once)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The selected historical model is unavailable.") from None
+
+
+@app.get("/payment-model-info", dependencies=[Depends(verify_api_key)])
+def payment_model_info(request: Request, merchant_id: str = Query(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")) -> dict:
+    return request.app.state.payment_model.info(merchant_id)
+
+
+@app.post("/predict/payment", dependencies=[Depends(verify_api_key)])
+def predict_payment(features: PaymentFeatures, request: Request) -> dict:
+    # A known untrained/disabled model is a normal readiness result, not a
+    # retryable 503 that could delay recording a captured payment.
+    return request.app.state.payment_model.predict(features)

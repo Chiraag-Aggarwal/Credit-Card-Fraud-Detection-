@@ -6,6 +6,7 @@ import DashboardSkeleton from '../components/DashboardSkeleton'
 import KpiCard from '../components/KpiCard'
 import RiskHistogramChart from '../components/RiskHistogramChart'
 import ModelCard from '../components/ModelCard'
+import PaymentModelCard from '../components/PaymentModelCard'
 import TimeSeriesChart from '../components/TimeSeriesChart'
 import TransactionTable from '../components/TransactionTable'
 import { useAuth } from '../context/AuthContext'
@@ -186,8 +187,9 @@ export default function DashboardPage() {
         <RiskHistogramChart bins={Array.isArray(histogram) ? histogram : []} />
       </section>
       <TransactionTable error={transactionError ? getApiErrorMessage(transactionError, t('Could not refresh the transaction list.', 'लेन-देन सूची अपडेट नहीं हो सकी।'), language) : ''} items={Array.isArray(transactions) ? transactions : []} onRetry={refreshTransactions} />
+      <PaymentModelCard />
       <ModelCard />
-      {(isMockMode || paymentStatus?.enabled) && <p className="text-muted px-1 text-xs">{isMockMode ? t('Demo checkout only. No payment is processed.', 'केवल डेमो चेकआउट। कोई वास्तविक भुगतान नहीं होता।') : paymentStatus.mode === 'test' ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।') : t('Live checkout charges real money. Payments need manual risk review.', 'असली भुगतान में पैसे कटते हैं। भुगतान के जोखिम की मैन्युअल समीक्षा ज़रूरी है।')}</p>}
+      {(isMockMode || paymentStatus?.enabled) && <p className="text-muted px-1 text-xs">{isMockMode ? t('Demo checkout only. No payment is processed.', 'केवल डेमो चेकआउट। कोई वास्तविक भुगतान नहीं होता।') : paymentStatus.mode === 'test' ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।') : t('Live checkout charges real money. Check each payment’s scoring and review status.', 'असली भुगतान में पैसे कटते हैं। हर भुगतान के स्कोर और समीक्षा की स्थिति जाँचें।')}</p>}
     </div>
   )
 }

@@ -23,7 +23,7 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.types import TypeDecorator
 
 
-SCHEMA_REVISION = "0003_account_security"
+SCHEMA_REVISION = "0004_payment_features"
 RISK_LABELS = ("LOW", "MEDIUM", "HIGH", "UNSCORED")
 
 
@@ -106,6 +106,7 @@ class Transaction(Base):
     source: Mapped[str] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(32))
     features: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    payment_features: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     ground_truth_label: Mapped[int | None] = mapped_column(Integer)
     fraud_probability: Mapped[float | None] = mapped_column(Float)
     risk_label: Mapped[str] = mapped_column(String(16))
@@ -200,7 +201,7 @@ def user_record(row: User) -> dict:
 
 TRANSACTION_FIELDS = {
     "merchantId": "merchant_id", "displayAmount": "display_amount", "currency": "currency", "source": "source",
-    "status": "status", "features": "features", "groundTruthLabel": "ground_truth_label",
+    "status": "status", "features": "features", "paymentFeatures": "payment_features", "groundTruthLabel": "ground_truth_label",
     "fraudProbability": "fraud_probability", "riskLabel": "risk_label", "isFlagged": "is_flagged",
     "scoringStatus": "scoring_status", "scoringReason": "scoring_reason", "modelVersion": "model_version",
     "reviewDecision": "review_decision", "reviewedAt": "reviewed_at", "reviewedBy": "reviewed_by",
@@ -418,6 +419,22 @@ class Repository:
         with self._session() as session:
             row = session.scalar(select(Transaction).where(Transaction.razorpay_payment_id == payment_id))
             return transaction_record(row) if row else None
+
+    def apply_payment_prediction(self, transaction_id: str, merchant_id: str, prediction: dict) -> dict | None:
+        """Finish a new payment's score without replacing a concurrent review."""
+        with self._session() as session:
+            row = session.scalar(select(Transaction).where(Transaction.id == str(transaction_id),
+                Transaction.merchant_id == str(merchant_id), Transaction.source == "razorpay").with_for_update())
+            if row is None:
+                return None
+            if row.scoring_status != "scored":
+                for public, attribute in (("fraudProbability", "fraud_probability"), ("riskLabel", "risk_label"),
+                    ("scoringStatus", "scoring_status"), ("scoringReason", "scoring_reason"), ("modelVersion", "model_version")):
+                    setattr(row, attribute, prediction[public])
+                if row.review_decision is None:
+                    row.is_flagged = prediction["isFlagged"]
+                session.flush()
+            return transaction_record(row)
 
     def list_transactions(self, merchant_id: str, *, page: int = 1, limit: int = 20,
                           risk_label: str | None = None, flagged: bool | None = None,

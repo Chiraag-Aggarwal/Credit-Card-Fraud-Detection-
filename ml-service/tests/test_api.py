@@ -88,6 +88,48 @@ def test_health_reports_loaded_model(test_client) -> None:
         "model_version": "test-v1",
     }
 
+
+def test_random_forest_is_lazy_cached_and_batches_are_vectorized(test_client, monkeypatch):
+    import app.main as main_module
+    calls = {"load": 0, "predict": []}
+
+    class Alternative:
+        classes_ = np.array([0, 1])
+        def predict_proba(self, rows):
+            calls["predict"].append(len(rows))
+            return np.tile([0.3, 0.7], (len(rows), 1))
+
+    def load(name):
+        assert name == "random_forest"
+        calls["load"] += 1
+        return Alternative(), 0.6, test_client.app.state.metrics, "random-forest-v1", {"min_precision": 0.8}
+
+    monkeypatch.setattr(main_module, "load_alternative_model_artifacts", load)
+    assert not test_client.app.state.alternative_models
+    assert test_client.get("/model-info").json()["model_version"] == "test-v1"
+    assert calls["load"] == 0
+    info = test_client.get("/model-info?model=random_forest")
+    assert info.status_code == 200
+    assert info.json()["model_version"] == "random-forest-v1"
+    response = test_client.post("/predict/batch?model=random_forest", json=[transaction()] * 3)
+    assert response.status_code == 200
+    assert all(row["model_version"] == "random-forest-v1" and row["risk_label"] == "HIGH" for row in response.json())
+    assert calls == {"load": 1, "predict": [3]}
+    assert test_client.get("/model-info").json()["model_version"] == "test-v1"
+
+
+def test_alternative_failure_does_not_break_default_model(test_client, monkeypatch):
+    import app.main as main_module
+    def fail(_name):
+        raise RuntimeError("Untrusted internal error details")
+    monkeypatch.setattr(main_module, "load_alternative_model_artifacts", fail)
+    response = test_client.post("/predict/batch?model=random_forest", json=[transaction()])
+    assert response.status_code == 503
+    assert "Untrusted" not in response.text
+    assert test_client.get("/health").status_code == 200
+    assert test_client.post("/predict/batch", json=[transaction()]).status_code == 200
+    assert test_client.get("/model-info?model=../../private").status_code == 422
+
 def test_cors_allows_only_configured_client_url(test_client) -> None:
     configured_origin = os.getenv("CLIENT_URL", "http://localhost:5173")
     rejected_origin = (
@@ -336,6 +378,17 @@ def test_committed_artifact_serves_production_prediction_and_explanation(monkeyp
         assert explanation.status_code == 200
         assert explanation.json()["fraud_probability"] == prediction.json()["fraud_probability"]
         assert len(explanation.json()["top_factors"]) == 5
+        assert client.get("/model-info?model=random_forest").status_code == 401
+        forest_info = client.get("/model-info?model=random_forest", headers=headers)
+        assert forest_info.status_code == 200
+        assert forest_info.json()["model_version"] == "random-forest-v1"
+        assert forest_info.json()["metrics"]["confusion_matrix"] == [[56850, 13], [18, 81]]
+        forest_prediction = client.post("/predict/batch?model=random_forest", json=[features], headers=headers)
+        assert forest_prediction.status_code == 200
+        assert forest_prediction.json()[0]["model_version"] == "random-forest-v1"
+        assert 0 <= forest_prediction.json()[0]["fraud_probability"] <= 1
+        # Selecting an alternative must never mutate the default scoring model.
+        assert client.post("/predict", json=features, headers=headers).json() == prediction.json()
 
 
 def test_startup_rejects_incompatible_sklearn_artifact(monkeypatch) -> None:

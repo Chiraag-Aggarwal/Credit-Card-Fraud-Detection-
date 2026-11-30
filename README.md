@@ -22,12 +22,13 @@ New accounts start with no transactions. Register, save your recovery codes, and
 - Latest transactions refreshed every five seconds; alerts every 15 seconds.
 - Flagged transactions with date/risk filters, pagination, and manual decisions.
 - Historical simulation using genuine dataset rows and the trained model.
-- CSV batch analysis of up to 100 compatible rows and model explanations.
+- CSV batch analysis of up to 100 compatible rows, with XGBoost or Random Forest, and historical model explanations.
 - Model version, threshold, precision, recall, F1, ROC-AUC, PR-AUC, and confusion matrix.
 - English/Hindi, light/dark mode, four themes, font choices and text sizes.
 - Full-width desktop layout and responsive phone navigation.
 - PostgreSQL persistence, migrations, user scoping, review audits and payment uniqueness.
 - Razorpay server-created orders, signature verification and retry-safe payment notifications.
+- A separate payment-scoring pipeline, an honest readiness card, and manual rescoring after a compatible payment model is trained.
 
 ## Screenshots
 
@@ -72,13 +73,15 @@ The old Express implementation remains in server/legacy-express/ for reference. 
 
 ## What the AI results mean
 
-The model uses the historical ULB/Kaggle dataset: Time, V1–V28, and Amount. Training splits data before fitting/resampling, compares logistic regression and XGBoost, selects the threshold using validation data, and evaluates on a held-out test split. Isolation Forest is a research baseline.
+The historical models use the ULB/Kaggle dataset: Time, V1–V28, and Amount. Training splits data before fitting/resampling, compares logistic regression, XGBoost and Random Forest, selects the threshold using validation data, and evaluates on a held-out test split. Isolation Forest is a research baseline.
 
 The saved XGBoost model's held-out results are precision **0.8300**, recall **0.8384**, F1 **0.8342**, ROC-AUC **0.9700**, and PR-AUC **0.8652**. Its confusion matrix is `[[56846, 17], [16, 83]]` and threshold is about **0.0795**. These describe historical data, not current merchant payment performance. See [the model guide](ml-service/README.md).
 
-Razorpay does not provide the dataset's anonymous PCA features. Captured payments are saved with their actual amount/provider IDs, **null probability**, and **UNSCORED / pending review**. They receive no invented sample score. Manual review records a person's decision; it does not stop or reverse a captured payment.
+Random Forest is also trained on the same historical split and can be selected in **Batch AI analysis**. Its held-out precision is **0.8617**, recall **0.8182**, F1 **0.8394**, and PR-AUC **0.8553**. XGBoost remains the default: it scored batches faster and had better recall and PR-AUC in this comparison. Batch predictions are vectorized; loading Random Forest is deferred until it is requested. These are measured tradeoffs, not a claim that combining models automatically improves accuracy. See [the comparison and reproduction guide](docs/RANDOM_FOREST.md).
 
-Simulation uses labelled historical samples and remains marked simulated. Batch analysis does not persist uploaded rows. Automatic scoring of new real payments still requires a separately validated model trained on available payment features and labelled outcomes.
+Razorpay does not provide the dataset's anonymous PCA features. A separate pipeline uses only verified payment amount, currency, method and timestamp, with account scoping. Captured payments are saved before a bounded scoring attempt. **This payment model is untrained** because no labelled merchant payment data has been supplied. Until a compatible, validated model is explicitly enabled, payments retain **null probability** and **UNSCORED / pending review**, with a clear reason. They receive no invented sample score. Manual review records a person's decision; it does not stop or reverse a captured payment.
+
+Simulation uses labelled historical samples and remains marked simulated. Batch analysis does not persist uploaded rows. The payment pipeline includes chronological training/evaluation, data and quality checks, model expiry, account checks and a guarded activation path. Training data and payment model artifacts stay private. Once trained and activated, **Retry payment AI** can score compatible saved payments without erasing human review decisions. Historical model scores and metrics never substitute for this separate payment model.
 
 ## Run locally with real storage
 
@@ -157,4 +160,4 @@ Appearance/language settings are browser-local. Mock profiles are browser-local;
 
 See [testing instructions](docs/TESTING.md). CI checks the frontend, API against PostgreSQL, and ML service on pushes and pull requests. Tests exercise the saved model, migrations, account isolation, reviews and mocked Razorpay verification/retries. They never make an actual charge.
 
-From the repository root, run `python scripts/verify_deployment.py` for public health, CORS, authentication-boundary and frontend-route checks. The same check is available in GitHub Actions as **Check published website → Run workflow**. It is manual, uses no secrets, and creates no account or payment. Authenticated browser flows and database recovery still need the checks described in the testing and operations guides.
+From the repository root, run `python scripts/verify_deployment.py` for public health, CORS, authentication-boundary and frontend-route checks. The same check runs daily at 07:17 UTC (12:47 IST) in GitHub Actions and is available as **Check published website → Run workflow**. It uses no secrets and creates no account or payment. Scheduled runs can be delayed or disabled by GitHub; this is a daily check, not an uptime guarantee. See [free operations and encrypted backups](docs/FREE_OPERATIONS.md) for recovery and notification setup. Authenticated browser flows and database recovery still need the checks described in the testing and operations guides.

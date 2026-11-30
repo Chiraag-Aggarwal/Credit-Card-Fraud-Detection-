@@ -1,13 +1,16 @@
 # Payment integration handoff
 
-The published website already works with real accounts, PostgreSQL, model scoring, analysis and saved reviews. Payment activation is intentionally left to the payment integration owner. Keep the existing integration disabled until its provider round trip is tested. There is no need to replace Razorpay merely to publish the rest of the application.
+The website supports real accounts, PostgreSQL, historical model scoring, analysis and saved reviews. The separate payment-scoring pipeline is implemented, but no labelled live-payment dataset or trained payment artifact has been supplied. Payment activation and the remaining Razorpay webhook setup belong to the payment integration owner. Keep payments disabled until the provider connection is configured and tested; the rest of the website can operate without charging money.
 
 ## What is implemented
 
 - The Python API creates orders and verifies checkout signatures.
 - The API accepts signed `payment.captured` notifications and prevents duplicate payment records.
 - The dashboard shows checkout as unavailable while payments are disabled.
-- Captured provider payments are saved for manual review. They are not assigned an invented AI score.
+- Captured payments are saved before inference, so a model outage does not lose the payment record.
+- Only verified amount in paise, INR currency, payment method and provider creation time are stored as private scoring inputs, scoped to the account that owns the checkout. Raw provider payloads and card/contact/bank information are not model inputs.
+- The separate scorer can use a reviewed, activated merchant-specific payment model. Until that model is available, captured payments stay unscored for manual review; no historical sample score or synthetic model result is substituted.
+- The dashboard shows payment-model readiness separately from the historical model. An owner can retry an unscored payment using its saved verified inputs; existing review decisions are preserved.
 
 ## Start with test mode
 
@@ -38,14 +41,26 @@ After the API redeploys, the authenticated `GET /api/payments/status` response m
 3. Try a cancelled or failed checkout and confirm it does not show a successful captured payment.
 4. Confirm the other user's account cannot access the order, payment or resulting transaction.
 5. Confirm invalid signatures and mismatched amounts/orders are rejected.
-6. Confirm captured payments show `UNSCORED`, a null probability and `scoringReason: "unsupported_payment_features"`. Manual review must save normally.
+6. With no activated payment model, confirm captured payments show `UNSCORED`, a null probability and a reason such as `payment_model_untrained`. Missing/malformed provider fields use `unsupported_payment_features`. Manual review must save normally.
+7. Confirm the private scoring inputs are absent from transaction API responses, cannot be replaced by checkout form values and are never sent to the historical PCA scorer.
+8. Check that retrying scoring cannot access another account's payment and does not erase a person's review. If no model is ready, the retry must keep the payment pending rather than report a fabricated score.
 
 Existing automated tests use mocked provider responses. They cannot prove that real account keys, the provider dashboard and webhook delivery have been connected correctly.
+
+## Payment AI activation is separate from payment capture
+
+The supported provider fields are different from the historical dataset's anonymous V1–V28 columns. The historical model's metrics do not describe this payment model. Keep `PAYMENT_MODEL_ENABLED=false` on the ML service until real, independently labelled payments are available and a candidate passes evaluation and review.
+
+The [payment model guide](../ml-service/README.md#collect-and-label-data-privately) specifies the private CSV schema and training command. It requires genuine live-mode records from one merchant, mature confirmed outcomes, chronological training/calibration/validation/test periods and fixed evaluation gates. Test payments, generated samples and model predictions must not be used as confirmed real-payment labels. Private training data and candidate bundles stay out of Git.
+
+After review, install the trusted candidate bundle in the ML service's private model directory, set `PAYMENT_MODEL_DIR` and enable `PAYMENT_MODEL_ENABLED`, then redeploy. The API's authenticated `/api/payment-model-info` must report `ready: true` for the intended account. Verify supported methods/amounts, merchant isolation, expiry, version and held-out metrics. Missing, mismatched, expired or invalid artifacts must leave payments pending for manual review. Activation is not automatic after training or a review click.
+
+A score helps prioritise review after capture. It does not prove fraud, prevent the charge, refund it or reverse it. Payment-model records do not receive historical V1–V28 explanations.
 
 ## If real money is required later
 
 Complete provider account and website verification, use the actual live key pair and live webhook settings, and review reconciliation, refunds, support and service availability. Only then intentionally enable `ALLOW_LIVE_PAYMENTS=true` together with `PAYMENTS_ENABLED=true`. Do not switch these flags for a classroom presentation.
 
-Razorpay does not supply the historical dataset's anonymous V1–V28 features. Automatic fraud scoring for new provider payments requires a separately trained and validated model using fields available from those payments. A person's review decision does not block, refund or reverse a captured payment.
+No approved live account or completed provider round trip is implied by this code. Keep the test/live credentials, data and webhook configurations separate. Real-money activation still depends on provider approval and a successful end-to-end check with the actual account.
 
-Free services can sleep. Provider notifications have delivery deadlines and retry limits, so reliable payment operation needs an appropriate hosting arrangement and observed end-to-end tests. Payment activation is the remaining integration owner's responsibility; it is not implied by a successful website deployment.
+Free services can sleep. Provider notifications have delivery deadlines and retry limits, so reliable payment operation needs an appropriate hosting arrangement and observed end-to-end tests. Daily readiness checks and encrypted-backup tooling are documented in [FREE_OPERATIONS.md](FREE_OPERATIONS.md); they do not provide always-on capacity or prove notification delivery. No paid hosting or payment activation is performed merely by committing these files.
