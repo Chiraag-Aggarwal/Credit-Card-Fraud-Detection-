@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import apiClient, { getApiErrorMessage, isMockMode } from '../api/client'
+import apiClient, { getApiErrorMessage } from '../api/client'
 import DashboardError from '../components/DashboardError'
 import DashboardSkeleton from '../components/DashboardSkeleton'
 import KpiCard from '../components/KpiCard'
@@ -28,19 +28,17 @@ export default function DashboardPage() {
   const [error, setError] = useState('')
   const [transactionError, setTransactionError] = useState('')
   const [actionError, setActionError] = useState('')
-  const [actionNotice, setActionNotice] = useState('')
   const [period, setPeriod] = useState('24h')
   const [activeAction, setActiveAction] = useState('')
   const [paymentStatus, setPaymentStatus] = useState(null)
   const [paymentStatusError, setPaymentStatusError] = useState(false)
-  const [checkingPayments, setCheckingPayments] = useState(!isMockMode)
+  const [checkingPayments, setCheckingPayments] = useState(true)
 
   const reads = useRequestScope()
   const actions = useRequestScope()
   const paymentReads = useRequestScope()
 
   const loadPaymentStatus = useCallback(async () => {
-    if (isMockMode) return
     const request = paymentReads.begin()
     if (!request) return
     try {
@@ -116,7 +114,6 @@ export default function DashboardPage() {
     const request = actions.begin()
     if (!request) return
     setActionError(null)
-    setActionNotice('')
     setActiveAction(actionName)
     try {
       await apiClient.post('/api/transactions/simulate', { count, mode }, { signal: request.signal })
@@ -130,21 +127,16 @@ export default function DashboardPage() {
   }
 
   async function startCheckout() {
-    if (actions.isPending() || (!isMockMode && (!paymentStatus?.enabled || checkingPayments))) return
+    if (actions.isPending() || !paymentStatus?.enabled || checkingPayments) return
     const request = actions.begin()
     if (!request) return
     setActionError(null)
-    setActionNotice('')
     setActiveAction('checkout')
     try {
       const { data } = await apiClient.post('/api/payments/checkout-session', {
         amount: 1, currency: 'inr', mode: 'normal',
       }, { signal: request.signal })
       if (!request.isCurrent()) return
-      if (isMockMode) {
-        setActionNotice('complete')
-        return
-      }
       if (typeof data.url !== 'string' || !data.url) throw new Error('The checkout service did not return a redirect URL.')
       navigate(checkoutSessions.prepare(data.url, window.location.origin))
     } catch (requestError) {
@@ -170,12 +162,12 @@ export default function DashboardPage() {
         <div className="flex flex-wrap gap-2">
           <button className="ui-button" disabled={isBusy} onClick={() => simulateTransactions(10, 'random', 'simulate')} type="button">{activeAction === 'simulate' ? t('Simulating…', 'सिमुलेट हो रहा है…') : t('Simulate 10 transactions', '10 लेन-देन सिमुलेट करें')}</button>
           <button className="ui-button ui-button-danger" disabled={isBusy} onClick={() => simulateTransactions(5, 'fraud', 'fraud')} type="button">{activeAction === 'fraud' ? t('Creating burst…', 'नमूने बन रहे हैं…') : t('Simulate fraud burst', 'धोखाधड़ी के नमूने बनाएँ')}</button>
-          <button className="ui-button ui-button-primary" disabled={isBusy || (!isMockMode && (checkingPayments || !paymentStatus?.enabled))} onClick={startCheckout} type="button">{activeAction === 'checkout' ? t('Starting checkout…', 'चेकआउट शुरू हो रहा है…') : isMockMode ? t('Try demo checkout', 'डेमो चेकआउट आज़माएँ') : paymentStatus?.mode === 'test' ? t('Pay with Razorpay (test)', 'Razorpay से भुगतान (टेस्ट)') : paymentStatus?.mode === 'live' ? t('Pay with Razorpay (live)', 'Razorpay से भुगतान (असली)') : t('Payments unavailable', 'भुगतान उपलब्ध नहीं')}</button>
+          <button className="ui-button ui-button-primary" disabled={isBusy || checkingPayments || !paymentStatus?.enabled} onClick={startCheckout} type="button">{activeAction === 'checkout' ? t('Starting checkout…', 'चेकआउट शुरू हो रहा है…') : paymentStatus?.provider === 'mock' && paymentStatus?.enabled ? t('Try mock checkout', 'नमूना चेकआउट आज़माएँ') : paymentStatus?.mode === 'test' ? t('Pay with Razorpay (test)', 'Razorpay से भुगतान (टेस्ट)') : paymentStatus?.mode === 'live' ? t('Pay with Razorpay (live)', 'Razorpay से भुगतान (असली)') : t('Payments unavailable', 'भुगतान उपलब्ध नहीं')}</button>
         </div>
       </section>
-      {!isMockMode && (checkingPayments || !paymentStatus?.enabled) && <div aria-live="polite" className="notice notice-warning flex flex-wrap items-center justify-between gap-3" role="status"><p className="text-sm">{checkingPayments ? t('Checking payment availability…', 'भुगतान की उपलब्धता जाँची जा रही है…') : paymentStatusError ? t('Payment availability could not be checked. Please retry.', 'भुगतान की उपलब्धता जाँची नहीं जा सकी। फिर कोशिश करें।') : t('Payments are unavailable. Checkout will open after payment setup is complete.', 'भुगतान अभी उपलब्ध नहीं है। भुगतान की व्यवस्था पूरी होने पर चेकआउट खुलेगा।')}</p>{!checkingPayments && <button className="ui-button" onClick={recheckPayments} type="button">{t('Check again', 'फिर जाँचें')}</button>}</div>}
+      {(checkingPayments || !paymentStatus?.enabled) && <div aria-live="polite" className="notice notice-warning flex flex-wrap items-center justify-between gap-3" role="status"><p className="text-sm">{checkingPayments ? t('Checking payment availability…', 'भुगतान की उपलब्धता जाँची जा रही है…') : paymentStatusError ? t('Payment availability could not be checked. Please retry.', 'भुगतान की उपलब्धता जाँची नहीं जा सकी। फिर कोशिश करें।') : t('Payments are unavailable. Checkout will open after payment setup is complete.', 'भुगतान अभी उपलब्ध नहीं है। भुगतान की व्यवस्था पूरी होने पर चेकआउट खुलेगा।')}</p>{!checkingPayments && <button className="ui-button" onClick={recheckPayments} type="button">{t('Check again', 'फिर जाँचें')}</button>}</div>}
+      {paymentStatus?.enabled && paymentStatus.provider === 'mock' && <p className="notice notice-warning text-sm" role="note">{t('Mock checkout is active. Successful mock payments are saved as simulated records for review; no money is charged.', 'नमूना चेकआउट चालू है। सफल नमूना भुगतान समीक्षा के लिए सहेजे जाते हैं; पैसे नहीं कटते।')}</p>}
       {actionError && <p aria-live="polite" className="notice notice-error" role="alert">{getApiErrorMessage(actionError, t('The action could not finish. Please try again.', 'कार्रवाई पूरी नहीं हो सकी। फिर कोशिश करें।'), language)}</p>}
-      {actionNotice && <p aria-live="polite" className="notice notice-success" role="status">{t('Demo checkout complete. No payment was processed.', 'डेमो चेकआउट पूरा हुआ। कोई वास्तविक भुगतान नहीं हुआ।')}</p>}
       <section aria-label={t('Transaction key performance indicators', 'लेन-देन के मुख्य आँकड़े')} className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard accent="emerald" detail={t('All payment events', 'सभी भुगतान')} label={t('Total transactions', 'कुल लेन-देन')} value={numberFormatter.format(stats.total)} />
         <KpiCard accent="rose" detail={t('Payments needing attention', 'ध्यान देने योग्य भुगतान')} label={t('Flagged for review', 'समीक्षा के लिए चिह्नित')} value={numberFormatter.format(stats.flagged)} />
@@ -189,7 +181,7 @@ export default function DashboardPage() {
       <TransactionTable error={transactionError ? getApiErrorMessage(transactionError, t('Could not refresh the transaction list.', 'लेन-देन सूची अपडेट नहीं हो सकी।'), language) : ''} items={Array.isArray(transactions) ? transactions : []} onRetry={refreshTransactions} />
       <PaymentModelCard />
       <ModelCard />
-      {(isMockMode || paymentStatus?.enabled) && <p className="text-muted px-1 text-xs">{isMockMode ? t('Demo checkout only. No payment is processed.', 'केवल डेमो चेकआउट। कोई वास्तविक भुगतान नहीं होता।') : paymentStatus.mode === 'test' ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।') : t('Live checkout charges real money. Check each payment’s scoring and review status.', 'असली भुगतान में पैसे कटते हैं। हर भुगतान के स्कोर और समीक्षा की स्थिति जाँचें।')}</p>}
+      {paymentStatus?.enabled && <p className="text-muted px-1 text-xs">{paymentStatus.provider === 'mock' ? t('Mock checkout simulates success, decline or cancellation. No real money is moved.', 'नमूना चेकआउट में सफलता, अस्वीकृति या रद्द करने का अभ्यास करें। असली पैसे नहीं कटते।') : paymentStatus.mode === 'test' ? t('Razorpay test mode simulates payment. No real money is moved.', 'Razorpay टेस्ट मोड में नमूना भुगतान होता है। वास्तविक पैसे नहीं कटते।') : t('Live checkout charges real money. Check each payment’s scoring and review status.', 'असली भुगतान में पैसे कटते हैं। हर भुगतान के स्कोर और समीक्षा की स्थिति जाँचें।')}</p>}
     </div>
   )
 }

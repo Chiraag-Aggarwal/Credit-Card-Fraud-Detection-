@@ -4,7 +4,7 @@ A working academic project for analysing transaction risk, reviewing suspicious 
 
 [Public dashboard](https://credit-card-fraud-detection-demo.onrender.com/)
 
-The public dashboard uses the real Python API, a Neon PostgreSQL database, and the trained XGBoost service. **Mock mode is off.** Accounts and review decisions are saved in the database. Payment activation is a separate task for the payment integration owner; Razorpay remains disabled.
+The public dashboard uses the real Python API, a Neon PostgreSQL database, and the trained model service. **Whole-app mock mode is off.** Accounts and review decisions are saved in the database. A separate, clearly labelled **mock checkout** lets you demonstrate successful, declined and cancelled payment attempts without a payment-provider account or real money. Razorpay remains disabled until the payment integration owner activates it.
 
 | Published service | Address |
 | --- | --- |
@@ -28,6 +28,7 @@ New accounts start with no transactions. Register, save your recovery codes, and
 - Full-width desktop layout and responsive phone navigation.
 - PostgreSQL persistence, migrations, user scoping, review audits and payment uniqueness.
 - Razorpay server-created orders, signature verification and retry-safe payment notifications.
+- A provider-free mock checkout with saved simulated transactions, failed/cancelled outcomes and duplicate protection.
 - A separate payment-scoring pipeline, an honest readiness card, and manual rescoring after a compatible payment model is trained.
 
 ## Screenshots
@@ -136,7 +137,13 @@ For existing MongoDB records, follow the preview-first [PostgreSQL migration and
 
 ## Razorpay
 
-Payments start disabled. When test credentials are available, add them only on the API, set PAYMENTS_ENABLED=true and keep ALLOW_LIVE_PAYMENTS=false. Configure the payment.captured webhook at `<API URL>/api/webhooks/razorpay` with a matching secret. Test mode moves no real money.
+For a classroom presentation, set `MOCK_CHECKOUT_ENABLED=true` on the Python API and leave `PAYMENTS_ENABLED=false`, `ALLOW_LIVE_PAYMENTS=false` and frontend `VITE_USE_MOCK=false`. The dashboard's **Try mock checkout** button opens the local mock payment screen. A successful attempt saves one PostgreSQL transaction labelled **Mock checkout**; declined or cancelled attempts save no transaction. Repeating completion of the same order does not create a duplicate. No card, UPI, bank or provider credentials are needed or collected.
+
+Mock checkout transactions remain `UNSCORED` with a null probability and a clear mock-payment reason. They have no valid model input features and never train or activate the real-payment model. Use **Simulate** or **Batch AI analysis** separately to demonstrate the trained historical models. The payment mock is independent of the whole-app in-memory mock adapter.
+
+Razorpay payments start disabled. When test credentials are available, add them only on the API, set PAYMENTS_ENABLED=true and keep ALLOW_LIVE_PAYMENTS=false. Configure the payment.captured webhook at `<API URL>/api/webhooks/razorpay` with a matching secret. Test mode moves no real money.
+
+Set `MOCK_CHECKOUT_ENABLED=false` before enabling Razorpay. While the mock flag is true, new checkout sessions always use the mock provider, even if real provider credentials are present.
 
 Live payments require Razorpay approval, live credentials, deliberate activation, operational testing and appropriate policies. Automatic refunds/disputes and live fraud prevention are outside this release.
 

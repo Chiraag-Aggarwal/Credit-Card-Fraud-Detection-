@@ -13,6 +13,7 @@ export function formatProbability(value, locale) {
   return value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }).format(value)
 }
 export function sourceText(source, t, paymentMode) {
+  if (source === 'mock') return t('Mock checkout', 'नमूना चेकआउट')
   if (source === 'razorpay') return paymentMode === 'test' ? t('Razorpay (test)', 'Razorpay (टेस्ट)') : paymentMode === 'live' ? t('Razorpay (live)', 'Razorpay (असली)') : 'Razorpay'
   if (source === 'stripe') return t('Stripe (legacy)', 'Stripe (पुराना)')
   return t('Simulated', 'सिमुलेटेड')
@@ -23,6 +24,7 @@ export function statusText(status, t) {
 
 export function scoringReasonText(item, t) {
   if (item.scoringStatus !== 'pending_review') return ''
+  if (item.scoringReason === 'mock_payment') return t('Mock payment — no money moved; manual review only', 'नमूना भुगतान — पैसे नहीं कटे; केवल मैन्युअल समीक्षा')
   if (item.scoringReason === 'model_unavailable') return t('Model unavailable — needs manual review', 'मॉडल उपलब्ध नहीं — मैन्युअल समीक्षा ज़रूरी है')
   if (item.scoringReason === 'unsupported_payment_features') return t('Payment details cannot be scored by this model — needs manual review', 'इस मॉडल से भुगतान की जानकारी का स्कोर नहीं बन सकता — मैन्युअल समीक्षा ज़रूरी है')
   if (item.scoringReason === 'payment_model_untrained') return t('Payment AI is untrained — needs labelled payment data and manual review', 'भुगतान AI प्रशिक्षित नहीं है — लेबल वाला भुगतान डेटा और मैन्युअल समीक्षा ज़रूरी है')

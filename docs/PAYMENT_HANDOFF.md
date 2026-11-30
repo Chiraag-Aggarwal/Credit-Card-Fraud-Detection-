@@ -1,12 +1,22 @@
 # Payment integration handoff
 
-The website supports real accounts, PostgreSQL, historical model scoring, analysis and saved reviews. The separate payment-scoring pipeline is implemented, but no labelled live-payment dataset or trained payment artifact has been supplied. Payment activation and the remaining Razorpay webhook setup belong to the payment integration owner. Keep payments disabled until the provider connection is configured and tested; the rest of the website can operate without charging money.
+The website supports real accounts, PostgreSQL, historical model scoring, analysis and saved reviews. Its separate mock checkout demonstrates payment outcomes without Razorpay or money. The separate real-payment scoring pipeline is implemented, but no labelled live-payment dataset or trained payment artifact has been supplied. Real payment activation and the remaining Razorpay webhook setup belong to the payment integration owner. Keep real payments disabled until the provider connection is configured and tested.
+
+## Provider-free mock checkout
+
+For a presentation, set `MOCK_CHECKOUT_ENABLED=true` on the API while keeping `PAYMENTS_ENABLED=false`, `ALLOW_LIVE_PAYMENTS=false` and frontend `VITE_USE_MOCK=false`. The API still uses PostgreSQL. `/api/payments/status` reports `provider: "mock"`, `mode: "mock"` and `enabled: true`.
+
+The mock page offers simulated success, decline and cancellation. Success saves one `source: "mock"` transaction with `paymentMode: "mock"`, a null fraud probability and `scoringReason: "mock_payment"`. Failed/cancelled orders save no transaction. Completed attempts are idempotent, belong to the signed-in account, and cannot be changed to a different outcome. No provider SDK, external payment request, real credentials or card details are used.
+
+Mock payments have no compatible scoring features and remain available for manual review. Use historical simulation or batch analysis separately when showing the trained XGBoost and Random Forest models. Never relabel mock transactions as genuine payment training data.
+
+Set `MOCK_CHECKOUT_ENABLED=false` before enabling Razorpay. The mock flag takes precedence for new checkout sessions, so existing provider keys cannot accidentally change a classroom mock into a charge.
 
 ## What is implemented
 
 - The Python API creates orders and verifies checkout signatures.
 - The API accepts signed `payment.captured` notifications and prevents duplicate payment records.
-- The dashboard shows checkout as unavailable while payments are disabled.
+- The dashboard shows the mock checkout while its flag is enabled, and shows real checkout as unavailable while both modes are disabled.
 - Captured payments are saved before inference, so a model outage does not lose the payment record.
 - Only verified amount in paise, INR currency, payment method and provider creation time are stored as private scoring inputs, scoped to the account that owns the checkout. Raw provider payloads and card/contact/bank information are not model inputs.
 - The separate scorer can use a reviewed, activated merchant-specific payment model. Until that model is available, captured payments stay unscored for manual review; no historical sample score or synthetic model result is substituted.

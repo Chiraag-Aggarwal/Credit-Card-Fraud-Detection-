@@ -6,7 +6,9 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const MOCK_USERS_KEY = 'fraud-dashboard-mock-users-v1'
 const users = restoreUsers()
-const transactions = [...mockTransactions]
+const transactions = mockTransactions.map((item) => ({ ...item }))
+const transactionOwners = new Map()
+const mockCheckouts = new Map()
 let transactionSequence = mockTransactions.length
 const predictionFeatureNames = [
   'Time',
@@ -21,6 +23,7 @@ const statusText = {
   401: 'Unauthorized',
   404: 'Not Found',
   409: 'Conflict',
+  410: 'Gone',
   422: 'Unprocessable Entity',
   500: 'Internal Server Error',
 }
@@ -166,6 +169,11 @@ function requireUser(config) {
   return user
 }
 
+function visibleTransactions(config) {
+  const user = requireUser(config)
+  return transactions.filter((item) => !transactionOwners.has(item.id) || transactionOwners.get(item.id) === user.id)
+}
+
 function validateEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim())
 }
@@ -209,7 +217,7 @@ function listTransactions(config, params) {
   }
 
   const flagged = params.get('flagged') === 'true'
-  const filtered = transactions
+  const filtered = visibleTransactions(config)
     .filter((transaction) => {
       if (riskLabel && transaction.riskLabel !== riskLabel) return false
       if (flagged && !transaction.isFlagged) return false
@@ -229,7 +237,7 @@ function listTransactions(config, params) {
   })
 }
 
-function buildSeries(hours) {
+function buildSeries(hours, transactions) {
   const now = Date.now()
 
   if (hours) {
@@ -271,6 +279,7 @@ function buildSeries(hours) {
 }
 
 function buildStats(config) {
+  const transactions = visibleTransactions(config)
   const byRisk = { LOW: 0, MEDIUM: 0, HIGH: 0, UNSCORED: 0 }
   for (const transaction of transactions) byRisk[transaction.riskLabel] += 1
 
@@ -285,13 +294,13 @@ function buildStats(config) {
       : 0,
     avgProbability: scored.length ? probabilityTotal / scored.length : 0,
     byRisk,
-    series24h: buildSeries(true),
-    series30d: buildSeries(false),
+    series24h: buildSeries(true, transactions),
+    series30d: buildSeries(false, transactions),
   })
 }
 
 function buildHistogram(config) {
-  const probabilities = transactions
+  const probabilities = visibleTransactions(config)
     .map((item) => item.fraudProbability)
     .filter((probability) => probability !== null)
 
@@ -341,7 +350,7 @@ function updateReview(config, id, body) {
     rejectRequest(config, 422, 'Decision must be confirmed_fraud or legit.', 'INVALID_INPUT')
   }
 
-  const transaction = transactions.find((item) => item.id === decodeURIComponent(id))
+  const transaction = visibleTransactions(config).find((item) => item.id === decodeURIComponent(id))
   if (!transaction) rejectRequest(config, 404, 'Transaction was not found.', 'NOT_FOUND')
 
   transaction.reviewDecision = body.decision
@@ -350,7 +359,7 @@ function updateReview(config, id, body) {
 }
 
 function explainMockTransaction(config, id) {
-  const transaction = transactions.find((item) => item.id === decodeURIComponent(id))
+  const transaction = visibleTransactions(config).find((item) => item.id === decodeURIComponent(id))
   if (!transaction) rejectRequest(config, 404, 'Transaction was not found.', 'NOT_FOUND')
   if (transaction.scoringStatus !== 'scored') {
     rejectRequest(config, 409, 'This transaction has no model score to explain.', 'NOT_SCORED')
@@ -423,15 +432,48 @@ function scoreMockBatch(config, body) {
 }
 
 function checkoutSession(config, body) {
-  const amount = Number(body.amount)
-  const currency = String(body.currency || '').toLowerCase()
-  const mode = body.mode
-
-  if (!Number.isFinite(amount) || amount < 1 || amount > 999999.99 || !['inr', 'usd'].includes(currency) || !['normal', 'fraud-demo'].includes(mode)) {
-    rejectRequest(config, 422, 'Checkout details are not valid.', 'INVALID_INPUT')
+  const user = requireUser(config)
+  const amount = body.amount
+  const currency = String(body.currency || '').trim().toLowerCase()
+  if (!Number.isFinite(amount) || amount < 1 || amount > 999999.99 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7 ||
+      currency !== 'inr' || body.mode !== 'normal' || Object.keys(body).some((key) => !['amount', 'currency', 'mode'].includes(key))) {
+    rejectRequest(config, 422, 'Checkout details are not valid.', 'VALIDATION_ERROR')
   }
+  const identifier = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2)
+  const orderId = 'mock_order_' + identifier
+  const sessionToken = 'mock-checkout-session-' + identifier
+  const amountPaise = Math.round(amount * 100)
+  mockCheckouts.set(sessionToken, { userId: user.id, orderId, amountPaise, expiresAt: Date.now() + 20 * 60 * 1000, outcome: null, transaction: null })
+  const query = new URLSearchParams({ provider: 'mock', mode: 'mock', order_id: orderId, amount: String(amountPaise), currency: 'INR', session_token: sessionToken })
+  return makeResponse(config, 200, { url: '/checkout?' + query })
+}
 
-  return makeResponse(config, 200, { url: '/' })
+function completeMockCheckout(config, body) {
+  const user = requireUser(config)
+  if (!body || Array.isArray(body) || Object.keys(body).some((key) => !['sessionToken', 'outcome'].includes(key)) ||
+      typeof body.sessionToken !== 'string' || !['success', 'declined', 'cancelled'].includes(body.outcome)) {
+    rejectRequest(config, 422, 'Choose a valid mock checkout outcome.', 'VALIDATION_ERROR')
+  }
+  const checkout = mockCheckouts.get(body.sessionToken)
+  if (!checkout) rejectRequest(config, 400, 'This mock checkout session is not valid.', 'INVALID_MOCK_CHECKOUT_SESSION')
+  if (checkout.userId !== user.id) rejectRequest(config, 404, 'Mock checkout was not found.', 'NOT_FOUND')
+  if (checkout.expiresAt <= Date.now()) rejectRequest(config, 410, 'This mock checkout has expired.', 'CHECKOUT_EXPIRED')
+  if (checkout.outcome && checkout.outcome !== body.outcome) rejectRequest(config, 409, 'This mock checkout already has a different outcome.', 'CHECKOUT_ALREADY_FINALIZED')
+  if (!checkout.outcome) {
+    checkout.outcome = body.outcome
+    if (body.outcome === 'success') {
+      const transaction = {
+        id: 'txn-' + checkout.orderId, createdAt: new Date().toISOString(), amount: checkout.amountPaise,
+        displayAmount: checkout.amountPaise / 100, currency: 'inr', source: 'mock', paymentMode: 'mock',
+        fraudProbability: null, riskLabel: 'UNSCORED', isFlagged: true, scoringStatus: 'pending_review', scoringReason: 'mock_payment',
+        reviewDecision: null, modelVersion: '', stripePaymentIntentId: null, razorpayPaymentId: null,
+      }
+      transactions.unshift(transaction)
+      transactionOwners.set(transaction.id, user.id)
+      checkout.transaction = transaction
+    }
+  }
+  return makeResponse(config, 200, { status: checkout.outcome === 'success' ? 'completed' : checkout.outcome, transaction: checkout.transaction ? { ...checkout.transaction } : null })
 }
 
 function modelInfo(config) {
@@ -578,12 +620,16 @@ export default async function mockApiAdapter(config) {
 
     if (method === 'get' && pathname === '/api/payments/status') {
       requireUser(config)
-      return makeResponse(config, 200, { provider: 'razorpay', mode: 'disabled', enabled: false, reason: 'Mock mode does not process payments.' })
+      return makeResponse(config, 200, { provider: 'mock', mode: 'mock', enabled: true, reason: null })
     }
 
     if (method === 'post' && pathname === '/api/payments/checkout-session') {
       requireUser(config)
       return checkoutSession(config, body)
+    }
+
+    if (method === 'post' && pathname === '/api/payments/mock/complete') {
+      return completeMockCheckout(config, body)
     }
 
     if (method === 'get' && pathname === '/api/payment-model-info') {
@@ -598,7 +644,7 @@ export default async function mockApiAdapter(config) {
 
     if (method === 'get' && pathname === '/api/alerts/unread-count') {
       requireUser(config)
-      const count = transactions.filter((item) => item.isFlagged && !item.reviewDecision).length
+      const count = visibleTransactions(config).filter((item) => item.isFlagged && !item.reviewDecision).length
       return makeResponse(config, 200, { count })
     }
 

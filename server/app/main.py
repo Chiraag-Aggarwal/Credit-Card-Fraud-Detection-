@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import threading
 import time
 from urllib.parse import urlencode
@@ -30,6 +31,7 @@ from app.schemas import (
     CheckoutInput,
     LoginInput,
     PaymentVerification,
+    MockCheckoutCompletion,
     ProfileInput,
     ReauthenticationInput,
     ChangePasswordInput,
@@ -47,7 +49,7 @@ from app.config import validate_settings
 from app.middleware import BodySizeLimit
 from app.ml_client import request_model
 from app.payment_scoring import FEATURE_SCHEMA, provider_features, payment_prediction, payment_model_info, pending as pending_payment
-from app.storage import Repository, DuplicateRecordError
+from app.storage import Repository, DuplicateRecordError, MockCheckoutError
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -295,6 +297,8 @@ async def security_headers(request: Request, call_next):
             limits.append(("batch", 20, 15 * 60))
         if request.url.path == "/api/payments/checkout-session":
             limits.append(("checkout", 20, 15 * 60))
+        if request.url.path == "/api/payments/mock/complete":
+            limits.append(("mock-complete", 40, 15 * 60))
         retry_after = None
         with _rate_limit_lock:
             for bucket, limit, window_seconds in limits:
@@ -622,6 +626,8 @@ def unread_count(request: Request, user: dict = Depends(current_user)):
 
 
 def payment_status() -> dict:
+    if os.getenv("MOCK_CHECKOUT_ENABLED", "false").lower() == "true":
+        return {"provider": "mock", "mode": "mock", "enabled": True, "reason": None}
     key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
     secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
     reason = None
@@ -658,6 +664,8 @@ def checkout_session(body: CheckoutInput, request: Request, user: dict = Depends
     amount_paise = round(body.amount * 100)
     if not math.isclose(body.amount * 100, amount_paise, rel_tol=0, abs_tol=1e-7):
         fail(422, "Amount must have no more than two decimal places.", "VALIDATION_ERROR")
+    if availability["provider"] == "mock":
+        return create_mock_checkout_session(request, user, amount_paise)
     try:
         response = httpx.post(
             f"{API_ROOT}/orders",
@@ -712,6 +720,53 @@ def checkout_session(body: CheckoutInput, request: Request, user: dict = Depends
         "mode": availability["mode"],
     })
     return {"url": f"{os.getenv('CLIENT_URL', 'http://localhost:5173').rstrip('/')}/checkout?{query}"}
+
+
+def create_mock_checkout_session(request: Request, user: dict, amount_paise: int) -> dict:
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=20)
+    order_id = "mock_order_" + uuid.uuid4().hex
+    request.app.state.db.create_mock_checkout(order_id, user["_id"], amount_paise, expires_at)
+    token = jwt.encode({"sub": str(user["_id"]), "type": "mock_checkout", "provider": "mock",
+        "aud": "fraud-mock-checkout", "iss": "fraud-api", "iat": now, "exp": expires_at,
+        "order_id": order_id, "amount": amount_paise, "currency": "inr"}, jwt_secret(), algorithm="HS256")
+    query = urlencode({"provider": "mock", "mode": "mock", "order_id": order_id,
+        "amount": amount_paise, "currency": "INR", "session_token": token})
+    return {"url": f"{os.getenv('CLIENT_URL', 'http://localhost:5173').rstrip('/')}/checkout?{query}"}
+
+
+@app.post("/api/payments/mock/complete")
+def complete_mock_checkout(body: MockCheckoutCompletion, request: Request, user: dict = Depends(current_user)):
+    if os.getenv("MOCK_CHECKOUT_ENABLED", "false").lower() != "true":
+        fail(503, "Mock checkout is not enabled.", "PAYMENTS_UNAVAILABLE")
+    try:
+        claims = jwt.decode(body.sessionToken, jwt_secret(), algorithms=["HS256"],
+            audience="fraud-mock-checkout", issuer="fraud-api",
+            options={"require": ["sub", "type", "provider", "exp", "iat", "order_id", "amount", "currency"]})
+    except jwt.ExpiredSignatureError:
+        fail(410, "Mock checkout has expired. Start a new checkout.", "CHECKOUT_EXPIRED")
+    except jwt.PyJWTError:
+        fail(400, "Mock checkout session is invalid.", "INVALID_MOCK_CHECKOUT_SESSION")
+    if (claims.get("type") != "mock_checkout" or claims.get("provider") != "mock"
+            or not isinstance(claims.get("order_id"), str)
+            or re.fullmatch(r"mock_order_[a-f0-9]{32}", claims["order_id"]) is None
+            or type(claims.get("amount")) is not int or not 100 <= claims["amount"] <= 99999999
+            or claims.get("currency") != "inr"):
+        fail(400, "Mock checkout session is invalid.", "INVALID_MOCK_CHECKOUT_SESSION")
+    if claims["sub"] != str(user["_id"]):
+        fail(404, "Mock checkout was not found.", "NOT_FOUND")
+    try:
+        result = request.app.state.db.complete_mock_checkout(claims["order_id"], user["_id"],
+            claims["amount"], claims["currency"], body.outcome)
+    except MockCheckoutError as error:
+        if str(error) == "expired":
+            fail(410, "Mock checkout has expired. Start a new checkout.", "CHECKOUT_EXPIRED")
+        if str(error) == "finalized":
+            fail(409, "This mock checkout already has a different final outcome.", "CHECKOUT_ALREADY_FINALIZED")
+        fail(400, "Mock checkout session does not match its stored order.", "INVALID_MOCK_CHECKOUT_SESSION")
+    if result is None:
+        fail(404, "Mock checkout was not found.", "NOT_FOUND")
+    return {"status": result["status"], "transaction": serialize_transaction(result["transaction"]) if result["transaction"] else None}
 
 
 @app.post("/api/payments/verify")

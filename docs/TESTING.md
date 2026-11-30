@@ -84,6 +84,8 @@ The [payment model guide](../ml-service/README.md#collect-and-label-data-private
 
 ## Optional mock regression
 
+With the real API and `MOCK_CHECKOUT_ENABLED=true`, verify that a signed-in user can complete one labelled mock checkout without provider credentials. Retry the same completion and confirm only one transaction exists. Decline/cancel must create no transaction; changing a terminal outcome must fail. Check that expired, tampered and another user's sessions are rejected, and that the checkout token cannot sign into the account API. Confirm the saved row is `source: "mock"`, `paymentMode: "mock"`, `UNSCORED`, with null probability and no provider IDs. No real payment or ML service should be called for a mock completion. Manual review should still work. Turn the flag off and confirm new mock attempts fail.
+
 VITE_USE_MOCK=true provides the separate frontend demonstration. Verify its banner and no-payment notice. Mock transactions reset on reload, while demo profile/preferences stay in browser storage. Switching back to real mode requires a fresh real sign-in.
 
 ## Published-service checks

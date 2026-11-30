@@ -48,6 +48,9 @@ services:
         sync: false
       - key: PAYMENTS_ENABLED
         value: "false"
+      # Classroom checkout only: stores labelled mock records, never charges money.
+      - key: MOCK_CHECKOUT_ENABLED
+        value: "true"
       - key: ALLOW_LIVE_PAYMENTS
         value: "false"
 

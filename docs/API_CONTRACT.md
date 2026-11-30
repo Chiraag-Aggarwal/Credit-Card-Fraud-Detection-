@@ -23,13 +23,13 @@ This document defines the request and response shapes used by the Fraud Detectio
 | `createdAt` | ISO date-time string |
 | `displayAmount` | number in major currency units, such as `49.99` |
 | `currency` | lowercase currency code, such as `inr` or `usd` |
-| `source` | `razorpay`, `simulated`, or `stripe` for historical records |
+| `source` | `razorpay`, `simulated`, `mock` for simulated checkout, or `stripe` for historical records |
 | `fraudProbability` | number from `0` to `1`, or `null` when unscored |
 | `riskLabel` | `LOW`, `MEDIUM`, `HIGH`, or `UNSCORED` |
 | `isFlagged` | boolean |
 | `scoringStatus` | `scored` or `pending_review` |
-| `scoringReason` | `null`, `model_unavailable`, `unsupported_payment_features`, or a payment-model reason listed below |
-| `paymentMode` | `null`, `test`, or `live`; provider test payments are explicitly labelled |
+| `scoringReason` | `null`, `model_unavailable`, `unsupported_payment_features`, `mock_payment`, or a payment-model reason listed below |
+| `paymentMode` | `null`, `test`, `live`, or `mock`; test and mock payments are explicitly labelled |
 | `modelVersion` | string, such as `xgb-v1` |
 | `reviewDecision` | `null`, `confirmed_fraud`, or `legit` |
 | `stripePaymentIntentId` | string or `null` |
@@ -408,11 +408,19 @@ No payment-model artifact ships with fabricated training data. Activation requir
 {"provider":"razorpay","mode":"disabled","enabled":false,"reason":"Payments are not enabled. Account activation and payment keys are required."}
 ```
 
-`mode` is `disabled`, `test`, or `live`; `enabled` is boolean; `reason` is a user-readable string when disabled, otherwise null. No secrets are returned. Defaults are `PAYMENTS_ENABLED=false` and `ALLOW_LIVE_PAYMENTS=false`. Test mode needs configured Razorpay test credentials plus payments enabled. Live mode additionally needs live credentials and `ALLOW_LIVE_PAYMENTS=true`; account approval remains external. Mock mode reports an explicitly simulated test checkout and makes no provider call.
+`provider` is `razorpay` or `mock`. `mode` is `disabled`, `test`, `live`, or `mock`; `enabled` is boolean; `reason` is a user-readable string when disabled, otherwise null. No secrets are returned. Server code defaults are `PAYMENTS_ENABLED=false`, `ALLOW_LIVE_PAYMENTS=false`, and `MOCK_CHECKOUT_ENABLED=false`. Test mode needs configured Razorpay test credentials plus payments enabled. Live mode additionally needs live credentials and `ALLOW_LIVE_PAYMENTS=true`; account approval remains external.
+
+Explicitly setting `MOCK_CHECKOUT_ENABLED=true` selects the mock gateway ahead of Razorpay, without enabling real payments or requiring provider keys:
+
+```json
+{"provider":"mock","mode":"mock","enabled":true,"reason":null}
+```
+
+This is independent of frontend `VITE_USE_MOCK`. With frontend mock mode off, accounts, mock checkout outcomes and successful simulated transactions are persisted through the real API/PostgreSQL. With frontend mock mode on, the adapter uses the same mock-gateway contract in memory. A failed/unavailable Razorpay request never silently becomes a successful mock payment.
 
 #### `POST /api/payments/checkout-session` - token required
 
-Request `amount` is from `1` to `999999.99`, with at most two decimal places; `currency` is `inr`, and `mode` must be `normal`. `fraud-demo` is rejected: use the simulation endpoint for historical fraud examples. The integration uses Razorpay. Checkout returns `503 PAYMENTS_UNAVAILABLE` when disabled or unconfigured. Test credentials are supported; live credentials additionally require deliberate activation.
+Request `amount` is from `1` to `999999.99`, with at most two decimal places; `currency` is `inr`, and `mode` must be `normal`. `fraud-demo` is rejected: use the simulation endpoint for historical fraud examples. Checkout uses the provider reported by `/api/payments/status`. It returns `503 PAYMENTS_UNAVAILABLE` when disabled or unconfigured. Razorpay test credentials are supported; live credentials additionally require deliberate activation.
 
 ```json
 {
@@ -434,7 +442,50 @@ The API creates a Razorpay Order server-side and stores its merchant, amount, cu
 
 Provider payments do not supply the anonymized PCA model inputs. The captured amount and IDs are saved before a short attempt at the separate payment model. Verified `amount`, `currency`, `method` and `created_at` are stored privately in the versioned `razorpay-payment-v1` feature envelope, scoped to the account owning the stored order. No raw card data, contact information, notes or client-submitted features is forwarded. Without a ready compatible merchant model, the record has `fraudProbability=null`, `riskLabel="UNSCORED"`, `scoringStatus="pending_review"` and the relevant reason above. No replay row, ground-truth label, or model score is invented for a payment. `paymentMode` is taken from the stored order, not user input. Simulation remains separate and labelled.
 
-#### `POST /api/payments/verify` - signed checkout session
+For the mock gateway the response is still `{ "url": "..." }`, with no Razorpay key:
+
+```json
+{"url":"https://dashboard.example.com/checkout?provider=mock&mode=mock&order_id=mock_order_0123456789abcdef0123456789abcdef&amount=100&currency=INR&session_token=..."}
+```
+
+Mock orders are stored separately from Razorpay orders and expire after **20 minutes**. Their signed token has type `mock_checkout`, audience `fraud-mock-checkout`, issuer `fraud-api`, and binds the account, order, amount and currency. The frontend moves the token into tab session storage and removes it from the URL before rendering. A mock checkout token cannot authenticate an account or verify a Razorpay payment. No Razorpay script, provider request, card number, UPI ID, bank details, or money transfer is involved.
+
+#### `POST /api/payments/mock/complete` - account token and mock checkout session required
+
+```json
+{"sessionToken":"<short-lived-mock-checkout-token>","outcome":"success"}
+```
+
+`outcome` is `success`, `declined`, or `cancelled`. Other fields are rejected. The signed-in account must own the stored order; the amount/currency are read from that order, never supplied at completion. All terminal outcomes return HTTP `200`:
+
+```json
+{
+  "status": "completed",
+  "transaction": {
+    "id": "opaque-id",
+    "createdAt": "2026-12-01T00:00:00.000Z",
+    "displayAmount": 1,
+    "currency": "inr",
+    "source": "mock",
+    "fraudProbability": null,
+    "riskLabel": "UNSCORED",
+    "isFlagged": true,
+    "scoringStatus": "pending_review",
+    "scoringReason": "mock_payment",
+    "paymentMode": "mock",
+    "modelVersion": "",
+    "reviewDecision": null,
+    "stripePaymentIntentId": null,
+    "razorpayPaymentId": null
+  }
+}
+```
+
+Decline/cancellation return `{ "status": "declined", "transaction": null }` or `{ "status": "cancelled", "transaction": null }`; neither adds a transaction. A success creates exactly one simulated transaction (`source="mock"`, `paymentMode="mock"`), with no real provider IDs or fabricated model inputs/probability. It appears in the dashboard and manual-review queue and can be marked legitimate/fraudulent for practice. This never confirms a real payment or trains/activates a real-payment model.
+
+Completion locks the order and commits its terminal state and transaction together. Repeating the **same** outcome before expiry returns the same stored transaction (including any subsequent human review), without creating another; a **different** terminal outcome returns `409 CHECKOUT_ALREADY_FINALIZED`. Start a new checkout to try another scenario. Retries after the 20-minute token/order expiry return `410 CHECKOUT_EXPIRED`, including previously completed orders; the original result remains in the dashboard. Missing/foreign orders return `404 NOT_FOUND`, malformed/mismatched checkout tokens `400 INVALID_MOCK_CHECKOUT_SESSION`, invalid JSON fields `422 VALIDATION_ERROR`, and a disabled mock gateway `503 PAYMENTS_UNAVAILABLE`. An invalid/expired **account** token returns `401`; a checkout-token error does not sign out a valid account. Completion allows 40 requests per 15 minutes per address.
+
+#### `POST /api/payments/verify` - signed Razorpay checkout session
 
 Razorpay Checkout sends the following fields to the client handler. The backend verifies the signed session, payment signature, order ownership, amount, currency, and captured status before recording the transaction and attempting compatible payment scoring. Scoring failure does not erase the captured payment or mark it failed. The response example below illustrates an untrained payment model.
 
@@ -514,4 +565,4 @@ Returns the number of flagged transactions that have not been reviewed.
 
 JSON bodies are limited to 512 KB; oversized requests return `413 PAYLOAD_TOO_LARGE`. Authentication and simulation allow ten requests per 15 minutes per address; batch prediction and checkout allow twenty. General traffic allows 1,200. Signed webhooks bypass the browser limiter. `429` includes `Retry-After`. The current limiter is per process; use shared limits before adding API workers.
 
-Access tokens require audience `fraud-dashboard`, issuer `fraud-api`, type `access`, and expiration. Checkout tokens use audience `fraud-checkout` and type `checkout`. Older sessions require signing in again. The real and mock browser sessions use separate keys.
+Access tokens require audience `fraud-dashboard`, issuer `fraud-api`, type `access`, and expiration. Razorpay checkout tokens use audience `fraud-checkout` and type `checkout`; simulated checkout tokens use audience `fraud-mock-checkout` and type `mock_checkout`. Older sessions require signing in again. The real and mock browser sessions use separate keys.

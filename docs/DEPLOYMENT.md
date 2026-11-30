@@ -1,6 +1,6 @@
 # Deploy the dashboard with PostgreSQL
 
-The published installation uses Neon PostgreSQL, the Python API, the committed ML model, and a React frontend with mock mode disabled. Razorpay is deliberately disabled and assigned to the payment integration owner. This guide also explains how to create a separate installation; copying these files alone does not provision services or activate payments.
+The published installation uses Neon PostgreSQL, the Python API, the committed ML models, and a React frontend with whole-app mock mode disabled. Its separate mock checkout is enabled for demonstrations; Razorpay is deliberately disabled and assigned to the payment integration owner. This guide also explains how to create a separate installation; copying these files alone does not provision services or activate real payments.
 
 Current addresses are listed in the [README](../README.md). For an existing installation, update its connected services instead of creating duplicates. Deploy the API migration and wait for healthy startup before publishing a frontend that depends on new endpoints. Security updates that introduce revocable sessions require users to sign in again.
 
@@ -25,7 +25,7 @@ Enter these values when Render prompts you:
 
 Copy the actual URLs from Render; service names alone do not guarantee a particular public URL. If these URLs have not been assigned yet, use the manual sequence below to create the services and connect them. Do not substitute invented URLs or credentials.
 
-The Blueprint sets `APP_ENV=production` on both Python services, generates `JWT_SECRET`, and generates one `ML_API_KEY` in the `fraud-service-auth` environment group shared by both services. It also sets `VITE_USE_MOCK=false`, `PAYMENTS_ENABLED=false`, and `ALLOW_LIVE_PAYMENTS=false`. Keep these defaults for the first deployment.
+The Blueprint sets `APP_ENV=production` on both Python services, generates `JWT_SECRET`, and generates one `ML_API_KEY` in the `fraud-service-auth` environment group shared by both services. It also sets `VITE_USE_MOCK=false`, `MOCK_CHECKOUT_ENABLED=true`, `PAYMENTS_ENABLED=false`, and `ALLOW_LIVE_PAYMENTS=false`. This enables only the labelled mock checkout; accounts, transaction storage and dataset model scoring still use the real backend. Set the mock flag to `false` before a deliberately configured Razorpay activation.
 
 Render prompts for `sync: false` values during initial Blueprint creation. Later changes to those values must be made in each service's Environment settings. Changing `VITE_API_URL` requires rebuilding the frontend because Vite embeds it at build time. See the [Blueprint environment-variable reference](https://render.com/docs/blueprint-spec#prompting-for-secret-values).
 

@@ -116,7 +116,7 @@ class BatchInput(StrictModel):
 
 
 class CheckoutInput(StrictModel):
-    amount: FiniteFloat = Field(ge=1, le=999999.99)
+    amount: FiniteFloat = Field(ge=1, le=999999.99, strict=True)
     currency: str = "inr"
     mode: str
 
@@ -141,3 +141,8 @@ class PaymentVerification(StrictModel):
     razorpay_payment_id: str = Field(pattern=r"^pay_[A-Za-z0-9]+$", max_length=100)
     razorpay_order_id: str = Field(pattern=r"^order_[A-Za-z0-9]+$", max_length=100)
     razorpay_signature: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+
+
+class MockCheckoutCompletion(StrictModel):
+    sessionToken: str = Field(min_length=1, max_length=2048)
+    outcome: Literal["success", "declined", "cancelled"]

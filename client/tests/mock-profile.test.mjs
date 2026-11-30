@@ -82,16 +82,21 @@ test('older mock email tokens still resolve the edited profile after refresh', a
   assert.equal(current.email, 'edited@example.com')
 })
 
-test('demo checkout accepts the dashboard INR payload and returns no real checkout URL', async () => {
+test('mock checkout exposes an explicit local provider and a scoped checkout session', async () => {
   stored.clear()
   const adapter = await freshAdapter()
   const session = await register(adapter)
   const response = await request(adapter, 'post', '/api/payments/checkout-session', { amount: 1, currency: 'inr', mode: 'normal' }, session.token)
   assert.equal(response.status, 200)
-  assert.deepEqual(response.data, { url: '/' })
+  const checkoutUrl = new URL(response.data.url, 'https://dashboard.example')
+  assert.equal(checkoutUrl.pathname, '/checkout')
+  assert.equal(checkoutUrl.searchParams.get('provider'), 'mock')
+  assert.equal(checkoutUrl.searchParams.get('mode'), 'mock')
+  assert.equal(checkoutUrl.searchParams.get('amount'), '100')
+  assert.match(checkoutUrl.searchParams.get('order_id'), /^mock_order_/)
+  assert.equal(checkoutUrl.searchParams.has('key_id'), false)
   const status = await request(adapter, 'get', '/api/payments/status', undefined, session.token)
-  assert.equal(status.data.enabled, false)
-  assert.equal(status.data.mode, 'disabled')
+  assert.deepEqual(status.data, { provider: 'mock', mode: 'mock', enabled: true, reason: null })
   await assert.rejects(request(adapter, 'get', '/api/payments/status'), (error) => error.response.status === 401)
 })
 
@@ -109,4 +114,65 @@ test('mock review decisions keep flagged filtering and unread counts consistent'
   assert.equal((await request(adapter, 'get', '/api/alerts/unread-count', undefined, session.token)).data.count, before.data.count - 1)
   const confirmed = await request(adapter, 'patch', `/api/transactions/${item.id}/review`, { decision: 'confirmed_fraud' }, session.token)
   assert.equal(confirmed.data.isFlagged, true)
+})
+
+
+test('mock completion saves exactly one unscored simulated record and keeps it account-scoped', async () => {
+  stored.clear()
+  const adapter = await freshAdapter()
+  const owner = await register(adapter)
+  const other = await register(adapter, 'other@example.com')
+  const make = (await request(adapter, 'post', '/api/payments/checkout-session', { amount: 12.34, currency: 'inr', mode: 'normal' }, owner.token)).data
+  const sessionToken = new URL(make.url, 'https://dashboard.example').searchParams.get('session_token')
+  const before = (await request(adapter, 'get', '/api/transactions/stats', undefined, owner.token)).data
+  await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }, other.token), (error) => error.response.status === 404)
+  await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }), (error) => error.response.status === 401)
+  const done = (await request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }, owner.token)).data
+  assert.equal(done.status, 'completed')
+  assert.equal(done.transaction.source, 'mock')
+  assert.equal(done.transaction.paymentMode, 'mock')
+  assert.equal(done.transaction.amount, 1234)
+  assert.equal(done.transaction.displayAmount, 12.34)
+  assert.equal(done.transaction.fraudProbability, null)
+  assert.equal(done.transaction.riskLabel, 'UNSCORED')
+  assert.equal(done.transaction.scoringReason, 'mock_payment')
+  assert.equal(done.transaction.razorpayPaymentId, null)
+  assert.equal(done.transaction.isFlagged, true)
+  const repeated = (await request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }, owner.token)).data
+  assert.equal(repeated.transaction.id, done.transaction.id)
+  const after = (await request(adapter, 'get', '/api/transactions/stats', undefined, owner.token)).data
+  assert.equal(after.total, before.total + 1)
+  assert.equal(after.byRisk.UNSCORED, before.byRisk.UNSCORED + 1)
+  assert.equal(after.avgProbability, before.avgProbability)
+  assert.equal((await request(adapter, 'get', '/api/transactions/stats', undefined, other.token)).data.total, before.total)
+  await assert.rejects(request(adapter, 'patch', '/api/transactions/' + done.transaction.id + '/review', { decision: 'legit' }, other.token), (error) => error.response.status === 404)
+  const review = await request(adapter, 'patch', '/api/transactions/' + done.transaction.id + '/review', { decision: 'legit' }, owner.token)
+  assert.equal(review.data.isFlagged, false)
+  assert.equal((await request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }, owner.token)).data.transaction.isFlagged, false)
+  await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'cancelled' }, owner.token), (error) => error.response.status === 409)
+})
+
+test('mock decline and cancellation are final and create no transaction', async () => {
+  stored.clear()
+  const adapter = await freshAdapter()
+  const session = await register(adapter)
+  const before = (await request(adapter, 'get', '/api/transactions/stats', undefined, session.token)).data.total
+  for (const outcome of ['declined', 'cancelled']) {
+    const make = (await request(adapter, 'post', '/api/payments/checkout-session', { amount: 1, currency: 'inr', mode: 'normal' }, session.token)).data
+    const sessionToken = new URL(make.url, 'https://dashboard.example').searchParams.get('session_token')
+    for (let repeat = 0; repeat < 2; repeat++) assert.deepEqual((await request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome }, session.token)).data, { status: outcome, transaction: null })
+    await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken, outcome: 'success' }, session.token), (error) => error.response.status === 409)
+  }
+  assert.equal((await request(adapter, 'get', '/api/transactions/stats', undefined, session.token)).data.total, before)
+})
+
+test('mock checkout rejects incomplete amounts, forged sessions and payment details', async () => {
+  stored.clear()
+  const adapter = await freshAdapter()
+  const session = await register(adapter)
+  for (const invalid of [{ amount: 0 }, { amount: 1.001 }, { amount: '1' }, { currency: 'usd' }, { mode: 'fraud-demo' }, { cardNumber: 'do-not-collect' }]) {
+    await assert.rejects(request(adapter, 'post', '/api/payments/checkout-session', { amount: 1, currency: 'inr', mode: 'normal', ...invalid }, session.token), (error) => error.response.status === 422)
+  }
+  await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken: 'forged', outcome: 'success' }, session.token), (error) => error.response.status === 400)
+  await assert.rejects(request(adapter, 'post', '/api/payments/mock/complete', { sessionToken: 'forged', outcome: 'success', cardNumber: 'do-not-collect' }, session.token), (error) => error.response.status === 422)
 })

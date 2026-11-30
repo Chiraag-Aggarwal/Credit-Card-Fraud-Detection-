@@ -23,7 +23,7 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.types import TypeDecorator
 
 
-SCHEMA_REVISION = "0004_payment_features"
+SCHEMA_REVISION = "0005_mock_checkouts"
 RISK_LABELS = ("LOW", "MEDIUM", "HIGH", "UNSCORED")
 
 
@@ -142,6 +142,31 @@ class PaymentCheckout(Base):
     payment_mode: Mapped[str | None] = mapped_column(String(16))
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+
+
+class MockCheckout(Base):
+    __tablename__ = "mock_checkouts"
+    __table_args__ = (
+        CheckConstraint("amount_paise BETWEEN 100 AND 99999999", name="ck_mock_checkouts_amount"),
+        CheckConstraint("currency = 'inr'", name="ck_mock_checkouts_currency"),
+        CheckConstraint("status IN ('pending','completed','declined','cancelled')", name="ck_mock_checkouts_status"),
+        CheckConstraint("(status = 'completed' AND transaction_id IS NOT NULL) OR (status <> 'completed' AND transaction_id IS NULL)", name="ck_mock_checkouts_transaction"),
+        Index("ix_mock_checkouts_merchant_created", "merchant_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    merchant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    amount_paise: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    transaction_id: Mapped[str | None] = mapped_column(ForeignKey("transactions.id", ondelete="RESTRICT"), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class MockCheckoutError(Exception):
+    """A mock checkout is expired, inconsistent or already finalized."""
 
 
 class WebhookEvent(Base):
@@ -414,6 +439,47 @@ class Repository:
         with self._session() as session:
             row = session.scalar(select(Transaction).where(Transaction.id == str(transaction_id), Transaction.merchant_id == str(merchant_id)))
             return transaction_record(row) if row else None
+
+    def create_mock_checkout(self, order_id: str, merchant_id: str, amount_paise: int,
+                             expires_at: datetime) -> None:
+        with self._session() as session:
+            session.add(MockCheckout(id=order_id, merchant_id=str(merchant_id), amount_paise=amount_paise,
+                                     currency="inr", status="pending", expires_at=expires_at))
+
+    def complete_mock_checkout(self, order_id: str, merchant_id: str, amount_paise: int,
+                               currency: str, outcome: str) -> dict | None:
+        """One locked commit stores the mock result and optional transaction together."""
+        terminal = {"success": "completed", "declined": "declined", "cancelled": "cancelled"}[outcome]
+        with self._session() as session:
+            checkout = session.scalar(select(MockCheckout).where(MockCheckout.id == order_id,
+                MockCheckout.merchant_id == str(merchant_id)).with_for_update())
+            if checkout is None:
+                return None
+            if checkout.expires_at <= utc_now():
+                raise MockCheckoutError("expired")
+            if type(amount_paise) is not int or checkout.amount_paise != amount_paise or checkout.currency != currency:
+                raise MockCheckoutError("mismatch")
+            if checkout.status != "pending":
+                if checkout.status != terminal:
+                    raise MockCheckoutError("finalized")
+                saved = session.get(Transaction, checkout.transaction_id) if checkout.transaction_id else None
+                return {"status": terminal, "transaction": transaction_record(saved) if saved else None}
+            saved = None
+            if outcome == "success":
+                # A simulated amount supplies no PCA features or trained payment-model
+                # inputs. Never fabricate a score, provider ID, or captured-money status.
+                saved = Transaction(id=uuid.uuid4().hex, merchant_id=str(merchant_id),
+                    display_amount=Decimal(checkout.amount_paise) / 100, currency="inr", source="mock",
+                    status="simulated", features=None, payment_features=None, payment_mode="mock",
+                    fraud_probability=None, risk_label="UNSCORED", is_flagged=True,
+                    scoring_status="pending_review", scoring_reason="mock_payment", model_version="")
+                session.add(saved)
+                session.flush()
+                checkout.transaction_id = saved.id
+            checkout.status = terminal
+            checkout.completed_at = utc_now()
+            session.flush()
+            return {"status": terminal, "transaction": transaction_record(saved) if saved else None}
 
     def get_transaction_by_payment(self, payment_id: str) -> dict | None:
         with self._session() as session:

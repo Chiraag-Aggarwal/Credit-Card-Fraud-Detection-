@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import apiClient, { getApiErrorMessage, isMockMode } from '../api/client'
 import Icon from '../components/Icon'
 import QuickPreferences from '../components/QuickPreferences'
+import MockCheckout from '../components/MockCheckout'
 import { usePreferences } from '../context/PreferencesContext'
 import { checkoutSessions } from '../utils/checkoutSession'
 import { hasPaymentScore } from '../utils/paymentModel'
@@ -48,7 +49,8 @@ export default function CheckoutPage() {
   const orderId = params.get('order_id')
   const session = useMemo(() => checkoutSessions.read(orderId), [orderId])
   const { keyId, amount, currency = 'INR', sessionToken, mode } = session || {}
-  const validSession = Boolean(session && !isMockMode)
+  const isMockCheckout = session?.provider === 'mock' || orderId?.startsWith('mock_order_')
+  const validSession = Boolean(session && !isMockMode && !isMockCheckout)
   const isLive = mode === 'live'
   const mounted = useRef(false)
   const checkoutRef = useRef(null)
@@ -110,6 +112,8 @@ export default function CheckoutPage() {
       setBusy(false)
     }
   }
+
+  if (isMockCheckout) return <MockCheckout session={session?.provider === 'mock' ? session : null} orderId={orderId} />
 
   let formattedAmount = '—'
   if (Number.isFinite(amount) && amount > 0) {

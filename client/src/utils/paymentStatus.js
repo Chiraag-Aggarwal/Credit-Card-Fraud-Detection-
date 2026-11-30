@@ -1,7 +1,8 @@
 export function normalizePaymentStatus(data) {
-  const enabled = data?.provider === 'razorpay' && data.enabled === true && ['test', 'live'].includes(data.mode)
+  const validProvider = data?.provider === 'mock' && data.mode === 'mock' || data?.provider === 'razorpay' && ['test', 'live'].includes(data.mode)
+  const enabled = validProvider && data.enabled === true
   return {
-    provider: 'razorpay', enabled, mode: enabled ? data.mode : 'disabled',
+    provider: data?.provider === 'mock' ? 'mock' : 'razorpay', enabled, mode: enabled ? data.mode : 'disabled',
     reason: typeof data?.reason === 'string' ? data.reason : null,
   }
 }

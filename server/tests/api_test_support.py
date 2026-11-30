@@ -30,7 +30,7 @@ class ApiTestCase(unittest.TestCase):
 
     def setUp(self):
         environment = patch.dict(os.environ, {
-            "JWT_SECRET": TEST_SECRET, "PAYMENTS_ENABLED": "false", "ALLOW_LIVE_PAYMENTS": "false",
+            "JWT_SECRET": TEST_SECRET, "PAYMENTS_ENABLED": "false", "ALLOW_LIVE_PAYMENTS": "false", "MOCK_CHECKOUT_ENABLED": "false",
             "RAZORPAY_KEY_ID": "rzp_test_fixture", "RAZORPAY_KEY_SECRET": PAYMENT_SECRET,
             "RAZORPAY_WEBHOOK_SECRET": WEBHOOK_SECRET, "CLIENT_URL": "http://localhost:5173",
             "ML_SERVICE_URL": "http://model.invalid", "ML_API_KEY": "test-only-model-key",

@@ -3,8 +3,10 @@ const orderPattern = /^[A-Za-z0-9_-]{1,128}$/
 
 function validSession(session) {
   const keyMode = /^rzp_(test|live)_[A-Za-z0-9]+$/.exec(session?.keyId || '')?.[1]
-  return Boolean(session && orderPattern.test(session.orderId || '') && keyMode &&
-    session.mode === keyMode && typeof session.sessionToken === 'string' &&
+  const providerValid = session?.provider === 'mock'
+    ? session.mode === 'mock' && /^mock_order_[A-Za-z0-9-]+$/.test(session.orderId || '') && !session.keyId && session.currency === 'INR'
+    : session?.provider === 'razorpay' && keyMode && session.mode === keyMode && !session.orderId?.startsWith('mock_order_')
+  return Boolean(session && orderPattern.test(session.orderId || '') && providerValid && typeof session.sessionToken === 'string' &&
     session.sessionToken.length > 0 && session.sessionToken.length <= 4096 &&
     Number.isSafeInteger(session.amount) && session.amount > 0 && /^[A-Z]{3}$/.test(session.currency))
 }
@@ -20,7 +22,7 @@ export function createCheckoutSessionStore(getStorage = () => globalThis.session
       const params = target.searchParams
       const keyId = params.get('key_id')
       const session = {
-        orderId: params.get('order_id'), keyId,
+        orderId: params.get('order_id'), keyId, provider: params.get('provider') || 'razorpay',
         amount: Number(params.get('amount')), currency: (params.get('currency') || 'INR').toUpperCase(),
         sessionToken: params.get('session_token'),
         mode: params.get('mode') || /^rzp_(test|live)_/.exec(keyId || '')?.[1],
@@ -36,6 +38,8 @@ export function createCheckoutSessionStore(getStorage = () => globalThis.session
       if (!session) {
         try { session = JSON.parse(getStorage()?.getItem(storagePrefix + orderId) || 'null') } catch { return null }
       }
+      // Existing Razorpay sessions predate the explicit provider field.
+      if (session && !session.provider) session.provider = 'razorpay'
       return validSession(session) && session.orderId === orderId ? session : null
     },
     clear(orderId) {
