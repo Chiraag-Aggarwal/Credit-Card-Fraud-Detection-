@@ -80,6 +80,28 @@ class ModelClientTests(unittest.TestCase):
                 request_model("GET" if path == "/model-info" else "POST", path, params=params)
             send.assert_not_called()
 
+    def test_ensemble_info_and_batch_reach_the_model_transport_with_selection_intact(self):
+        rows = [{"Time": 1, **{f"V{i}": 0 for i in range(1, 29)}, "Amount": 10}]
+        for method, path, payload, result in (
+            ("GET", "/model-info", None, {"model_version": "xgboost-random-forest-ensemble-v1"}),
+            ("POST", "/predict/batch", rows, [{"fraud_probability": 0.15, "models_agree": False}]),
+        ):
+            with self.subTest(path=path), patch("app.ml_client.httpx.request", return_value=self.response(200, result)) as send:
+                self.assertEqual(request_model(method, path, payload, params={"model": "ensemble"}), result)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args, (method, "https://model.example.com" + path))
+                self.assertEqual(send.call_args.kwargs["params"], {"model": "ensemble"})
+                self.assertEqual(send.call_args.kwargs["json"], payload)
+                self.assertEqual(send.call_args.kwargs["headers"], {"X-API-Key": "private-model-key"})
+                self.assertFalse(send.call_args.kwargs["follow_redirects"])
+
+        # Adding the selector does not grant it access to other inference paths.
+        for path in ("/predict", "/predict/payment", "/explain"):
+            with self.subTest(rejected_path=path), patch("app.ml_client.httpx.request") as send:
+                with self.assertRaisesRegex(RuntimeError, "Unsupported model query"):
+                    request_model("POST", path, rows, params={"model": "ensemble"})
+                send.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

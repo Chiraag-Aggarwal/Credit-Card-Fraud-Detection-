@@ -21,7 +21,7 @@ def request_model(method: str, path: str, payload=None, *, params: dict | None =
         merchant_query = (path == "/payment-model-info" and set(params) == {"merchant_id"}
                           and isinstance(params["merchant_id"], str) and 1 <= len(params["merchant_id"]) <= 64)
         model_query = (path in {"/predict/batch", "/model-info"} and set(params) == {"model"}
-                       and isinstance(params["model"], str) and params["model"] in {"xgboost", "random_forest"})
+                       and isinstance(params["model"], str) and params["model"] in {"xgboost", "random_forest", "ensemble"})
         if not (merchant_query or model_query):
             raise RuntimeError("Unsupported model query.")
     try:

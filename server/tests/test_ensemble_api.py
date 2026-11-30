@@ -3,6 +3,8 @@
 from copy import deepcopy
 from unittest.mock import patch
 
+import httpx
+
 from tests.api_test_support import ApiTestCase
 
 
@@ -117,3 +119,31 @@ class EnsembleApiTests(ApiTestCase):
             )
             self.assertEqual(response.status_code, 422)
             provider.assert_not_called()
+
+    def test_ensemble_routes_use_the_real_model_client_before_the_stubbed_network(self):
+        metadata = {"model_version": ENSEMBLE["model_version"], "threshold": ENSEMBLE["threshold"]}
+        def model_response(method, url, **kwargs):
+            self.assertEqual(kwargs["params"], {"model": "ensemble"})
+            self.assertEqual(kwargs["headers"], {"X-API-Key": "test-only-model-key"})
+            if method == "GET" and url == "http://model.invalid/model-info":
+                result = metadata
+            else:
+                self.assertEqual((method, url), ("POST", "http://model.invalid/predict/batch"))
+                self.assertEqual(kwargs["json"], [FEATURES])
+                result = [ENSEMBLE]
+            return httpx.Response(200, json=result, request=httpx.Request(method, url))
+
+        # Keep both ml_call and request_model real: their selector guards must
+        # be exercised before the one mocked boundary, the external HTTP call.
+        with patch("app.ml_client.httpx.request", side_effect=model_response) as transport:
+            info = self.client.get("/api/model-info?model=ensemble", headers=self.headers)
+            self.assertEqual(info.status_code, 200, info.text)
+            self.assertEqual(info.json(), metadata)
+            response = self.client.post(
+                "/api/predictions/batch", json={"model": "ensemble", "transactions": [FEATURES]},
+                headers=self.headers,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["items"][0]["fraudProbability"], 0.15)
+            self.assertEqual(len(response.json()["items"][0]["modelBreakdown"]), 2)
+            self.assertEqual(transport.call_count, 2)
