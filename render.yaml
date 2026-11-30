@@ -55,7 +55,7 @@ services:
         value: "false"
 
   - type: web
-    name: fraud-dashboard
+    name: credit-card-fraud-console
     runtime: static
     rootDir: client
     buildCommand: npm ci && npm run build

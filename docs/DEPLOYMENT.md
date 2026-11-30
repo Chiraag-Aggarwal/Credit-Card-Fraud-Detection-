@@ -21,7 +21,7 @@ Enter these values when Render prompts you:
 | `fraud-api` | `DATABASE_URL` | Your private Neon connection string with TLS enabled. |
 | `fraud-api` | `CLIENT_URL` | The frontend's exact public HTTPS origin, without a path, query, or fragment. |
 | `fraud-api` | `ML_SERVICE_URL` | The ML service's public HTTPS URL, without an endpoint suffix. |
-| `fraud-dashboard` | `VITE_API_URL` | The API's public HTTPS origin, without `/api` or another path. |
+| `credit-card-fraud-console` | `VITE_API_URL` | The API's public HTTPS origin, without `/api` or another path. |
 
 Copy the actual URLs from Render; service names alone do not guarantee a particular public URL. If these URLs have not been assigned yet, use the manual sequence below to create the services and connect them. Do not substitute invented URLs or credentials.
 

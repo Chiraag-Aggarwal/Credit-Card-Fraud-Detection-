@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-DEFAULT_FRONTEND = "https://credit-card-fraud-detection-demo.onrender.com"
+DEFAULT_FRONTEND = "https://credit-card-fraud-console.onrender.com"
 DEFAULT_API = "https://credit-card-fraud-api-lacc.onrender.com"
 DEFAULT_ML = "https://credit-card-fraud-detection-75bx.onrender.com"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024

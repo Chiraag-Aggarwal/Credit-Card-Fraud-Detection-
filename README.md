@@ -2,13 +2,13 @@
 
 A working academic project for analysing transaction risk, reviewing suspicious activity, and understanding a trained machine-learning model. It combines a React dashboard, a Python API, PostgreSQL, and a separate Python model service.
 
-[Public dashboard](https://credit-card-fraud-detection-demo.onrender.com/)
+[Public dashboard](https://credit-card-fraud-console.onrender.com/)
 
 The public dashboard uses the real Python API, a Neon PostgreSQL database, and the trained model service. **Whole-app mock mode is off.** Accounts and review decisions are saved in the database. A separate, clearly labelled **mock checkout** lets you demonstrate successful, declined and cancelled payment attempts without a payment-provider account or real money. Razorpay remains disabled until the payment integration owner activates it.
 
 | Published service | Address |
 | --- | --- |
-| Website | [Open the dashboard](https://credit-card-fraud-detection-demo.onrender.com/) |
+| Website | [Open the dashboard](https://credit-card-fraud-console.onrender.com/) |
 | API health | [Check PostgreSQL connectivity](https://credit-card-fraud-api-lacc.onrender.com/health) |
 | Model health | [Check the trained model](https://credit-card-fraud-detection-75bx.onrender.com/health) |
 
