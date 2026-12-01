@@ -1,6 +1,8 @@
 # Fraud model service
 
-This service trains a supervised transaction classifier and a separate unsupervised anomaly baseline, then serves predictions from the selected supervised model with per-transaction TreeSHAP explanations.
+This Python service scores historical card transactions with XGBoost by default. Batch analysis also supports Random Forest and a fixed 50:50 average that returns both model scores. The training tools include an unsupervised anomaly baseline. For saved XGBoost transactions, TreeSHAP identifies which numerical features contributed most to the score.
+
+Try the [three-row example](../examples/README.md) or read the [model comparison](../docs/RANDOM_FOREST.md) for thresholds, test results and reproduction commands. The [local setup guide](../docs/LOCAL_SETUP.md) runs the model service with the API and dashboard.
 
 ## Train from the public dataset
 

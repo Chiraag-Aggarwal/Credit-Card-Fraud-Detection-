@@ -60,7 +60,7 @@ Complete these checks against the deployed URLs before sharing the site:
 - Register a new account, log out, and log in again. A second account must not see the first account's transactions.
 - Run a small transaction simulation. Check that real scores appear, the model information loads, and a scored transaction has an explanation. Simulation uses historical dataset samples and is clearly separate from payments.
 - Refresh a nested frontend route directly. Review a flagged transaction, refresh, and confirm the decision persists. After a normal API redeploy, confirm the account and transaction still exist.
-- Confirm checkout shows payments unavailable while disabled. The authenticated `/api/payments/status` response should contain `enabled: false` and `mode: "disabled"`.
+- Check the signed-in response from `/api/payments/status`. With the Blueprint’s classroom checkout, expect `provider: "mock"`, `mode: "mock"` and `enabled: true`. With both `MOCK_CHECKOUT_ENABLED` and `PAYMENTS_ENABLED` set to `false`, expect `mode: "disabled"` and `enabled: false`.
 - Verify recovery-code generation, one-time use and session revocation with a dedicated test account, following [the security checks](TESTING.md#browser-checks-with-real-services).
 
 From the repository root, `python scripts/verify_deployment.py` runs the public read-only checks. Use `--frontend`, `--api`, and `--ml` to supply different HTTPS origins for another installation. The script accepts no credentials and prints no response bodies. It allows a bounded warm-up period for free services; readiness does not imply continuous availability.

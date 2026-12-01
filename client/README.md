@@ -2,6 +2,8 @@
 
 React and Vite frontend for the fraud review API. The same interface supports a real backend and an explicitly enabled browser demo.
 
+To start the API and model alongside the dashboard, follow the [local setup guide](../docs/LOCAL_SETUP.md). The [classroom examples](../examples/) include files for **Screenshot review** and **Batch AI analysis**.
+
 ## Local development
 
 Use Node.js 22 and run these commands from `client/`:
@@ -33,9 +35,9 @@ On Render, use root directory `client`, build command `npm ci && npm run build`,
 
 Real and demo authentication use separate browser storage keys, `fraud-dashboard-token-real` and `fraud-dashboard-token-mock`. Switching modes requires signing in to that mode; old shared-key sessions are not migrated. If browser storage is blocked, signing in still works for the current page session. Account session expiry redirects to sign-in, while a rejected login or expired checkout token does not erase an unrelated account session.
 
-The dashboard checks `/api/payments/status` independently from transaction data. Checkout remains disabled with an English/Hindi availability message until the backend enables and configures Razorpay. Backend payments are disabled by default. A payment-status error does not prevent transaction review, simulations, or other dashboard data from loading.
+The dashboard checks `/api/payments/status` separately from transaction data. With the real API and `MOCK_CHECKOUT_ENABLED=true`, **Try test payment** opens a provider-free checkout. A successful test creates one labelled, unscored transaction in PostgreSQL and moves no money. With both mock checkout and Razorpay disabled, the dashboard displays an availability message.
 
-Enabled Razorpay checkout is labeled as test or live, and transaction sources display the recorded payment mode when available. Test mode moves no real money; live mode charges the selected payment method. Real provider payments remain unscored and require manual review because they lack the trained model's required features. A model-service outage has its own distinct review reason.
+When configured, Razorpay checkout displays its test or live mode. Captured provider payments go to manual review while the separate merchant model is untrained. The historical XGBoost and Random Forest scores are available for compatible CSV rows in **Batch AI analysis**. See the [payment guide](../docs/PAYMENT_HANDOFF.md) for the settings and activation checks.
 
 Checkout bearer tokens are stored in this tab's `sessionStorage`, keyed by order ID, and removed from the browser URL/history before the checkout interface loads. Refresh can restore an unfinished checkout in the same tab when session storage is available. URLs must target this site's `/checkout` route. After a confirmed payment, the stored checkout token is removed.
 

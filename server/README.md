@@ -2,6 +2,8 @@
 
 This is the active FastAPI backend, using PostgreSQL through SQLAlchemy. The old Express/MongoDB app in legacy-express/ is reference only.
 
+For the complete application, follow the [local setup guide](../docs/LOCAL_SETUP.md). Use the [classroom examples](../examples/) to try CSV scoring on the model service and receipt review in the browser.
+
 ## Local setup
 
 Use Python 3.12 and PostgreSQL. Copy .env.example to .env and fill DATABASE_URL, a random JWT_SECRET of at least 32 characters, CLIENT_URL, ML_SERVICE_URL and the shared ML_API_KEY.
@@ -27,11 +29,13 @@ Access/checkout tokens have separate audiences and purposes. Old sessions requir
 
 ## Payments
 
-Leave PAYMENTS_ENABLED=false without credentials. GET /api/payments/status reports availability without secrets. Test checkout requires Razorpay test key ID/secret, webhook secret, PAYMENTS_ENABLED=true and ALLOW_LIVE_PAYMENTS=false.
+The authenticated `GET /api/payments/status` reports the active checkout mode. For a provider-free test, set `MOCK_CHECKOUT_ENABLED=true` and keep `PAYMENTS_ENABLED=false` and `ALLOW_LIVE_PAYMENTS=false`. The API saves a successful test as one unscored transaction. Declined or cancelled attempts create no transaction.
+
+For Razorpay test mode, disable mock checkout, configure the Razorpay test key ID, key secret and webhook secret, set `PAYMENTS_ENABLED=true` and keep `ALLOW_LIVE_PAYMENTS=false`. Follow the [payment integration guide](../docs/PAYMENT_HANDOFF.md) for the verification steps.
 
 The API verifies signatures, order ownership, captured status, amount and currency. Payment IDs are unique. Webhook receipts are durable; unmatched events return a retryable error. Monitor pending receipts and reconcile with Razorpay if retries expire.
 
-Payments lack the historical model's anonymous input features and are saved UNSCORED for manual review. No unrelated sample score is attached. Historical simulation and batch analysis still use the trained model. Automatic refunds/disputes and live fraud prevention are outside this release.
+The API saves a captured provider payment before requesting a score from the separate merchant model. While that model is untrained, the record stays `UNSCORED` for manual review. Historical simulation and batch analysis use the trained card models and their own input schema.
 
 ## Tests
 

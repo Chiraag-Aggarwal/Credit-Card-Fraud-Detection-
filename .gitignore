@@ -9,6 +9,13 @@ venv
 *.dump.age
 *.pgpass
 pgpass.conf
+# Keep academic submissions outside the source repository.
+*[Rr]eport*.doc
+*[Rr]eport*.docx
+*[Rr]eport*.pdf
+*.ppt
+*.pptx
+*.odp
 .pytest_cache/
 .coverage
 coverage/
